@@ -61,6 +61,9 @@
 #include <QTextCursor>
 #include <QTextBlock>
 #include <QTextCharFormat>
+#include <QDir>
+#include <QProcess>
+#include <QRegularExpression>
 
 #include "core/song.h"
 #include "core/iconloader.h"
@@ -821,6 +824,80 @@ void ContextView::SetLyricsText() {
     // Lyrics are plain text, rich text detection would render lyrics starting with something like a tag as HTML.
     textedit_play_lyrics_->SetPlainText(text);
     textedit_play_lyrics_->show();
+
+    // Japanese romanization prototype.
+    static const QRegularExpression japanese_pattern(
+    QStringLiteral("[ぁ-ゖァ-ヺ]")
+    );
+
+  if (text.contains(japanese_pattern)) {
+
+    const QString python_path =
+      QDir::homePath() +
+      QStringLiteral("/.venvs/strawberry-romaji/bin/python");
+
+    const QString script_path = QStringLiteral(
+      "/mnt/DATA/Projects/strawberry-romaji-lab/romanizer.py"
+    );
+
+    const QString original_text =
+      textedit_play_lyrics_->toPlainText();
+
+    QProcess *process = new QProcess(this);
+
+    // Send lyrics to the Python romanizer.
+    QObject::connect(
+      process, &QProcess::started,
+      this, [process, text]() {
+        process->write(text.toUtf8());
+        process->closeWriteChannel();
+      }
+  );
+
+    // Receive romanized lyrics.
+    QObject::connect(
+      process, &QProcess::finished,
+      this, [this, process, original_text](
+          int exit_code, QProcess::ExitStatus exit_status) {
+
+        const QString romaji = QString::fromUtf8(
+            process->readAllStandardOutput()
+        );
+
+        if (exit_status == QProcess::NormalExit &&
+            exit_code == 0 &&
+            !romaji.trimmed().isEmpty() &&
+            synced_lyrics_lines_.isEmpty() &&
+            !textedit_play_lyrics_->isHidden() &&
+            textedit_play_lyrics_->toPlainText() == original_text) {
+
+          textedit_play_lyrics_->SetPlainText(romaji);
+        }
+
+        process->deleteLater();
+      }
+  );
+
+  // Keep original lyrics if Python fails to start.
+  QObject::connect(
+      process, &QProcess::errorOccurred,
+      this, [process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+          process->deleteLater();
+        }
+      }
+  );
+
+  // Stop the process if it takes too long.
+  QTimer::singleShot(5000, process, [process]() {
+    if (process->state() != QProcess::NotRunning) {
+      process->kill();
+    }
+  });
+
+    process->start(python_path, {script_path});
+    }
+
   }
 
 }
