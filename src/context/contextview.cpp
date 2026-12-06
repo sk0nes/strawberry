@@ -941,6 +941,160 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   textedit_play_lyrics_->updateGeometry();
   UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
 
+  // Japanese romanization for synchronized lyrics.
+  QStringList original_lines;
+
+  for (qsizetype i = 0; i < synced_lyrics_lines_.size(); ++i) {
+    const QTextBlock block =
+        textedit_play_lyrics_->document()->findBlockByNumber(
+            static_cast<int>(i)
+        );
+
+    if (!block.isValid()) return;
+
+    original_lines.append(block.text());
+  }
+
+  const QString original_text = original_lines.join(u'\n');
+
+  static const QRegularExpression japanese_pattern(
+      QStringLiteral("[ぁ-ゖァ-ヺ]")
+  );
+
+  if (!original_text.contains(japanese_pattern)) return;
+
+  const QString python_path =
+      QDir::homePath() +
+      QStringLiteral("/.venvs/strawberry-romaji/bin/python");
+
+  const QString script_path = QStringLiteral(
+      "/mnt/DATA/Projects/strawberry-romaji-lab/romanizer.py"
+  );
+
+  const QString lyrics_snapshot = synced_lyrics_shown_;
+  const Song song_snapshot = song_playing_;
+
+  QProcess *process = new QProcess(this);
+
+  QObject::connect(
+      process, &QProcess::started,
+      this, [process, original_text]() {
+        process->write(original_text.toUtf8());
+        process->closeWriteChannel();
+      }
+  );
+
+  QObject::connect(
+      process, &QProcess::finished,
+      this, [this, process, original_lines,
+             lyrics_snapshot, song_snapshot](
+          int exit_code, QProcess::ExitStatus exit_status) {
+
+        const QString romaji = QString::fromUtf8(
+            process->readAllStandardOutput()
+        );
+
+        process->deleteLater();
+
+        // Ignore failed or outdated conversion results.
+        if (exit_status != QProcess::NormalExit ||
+            exit_code != 0 ||
+            romaji.trimmed().isEmpty() ||
+            song_playing_ != song_snapshot ||
+            synced_lyrics_shown_ != lyrics_snapshot ||
+            synced_lyrics_lines_.size() != original_lines.size() ||
+            textedit_play_lyrics_->isHidden()) {
+          return;
+        }
+
+        const QStringList converted_lines =
+            romaji.split(u'\n', Qt::KeepEmptyParts);
+
+        // Preserve the original number of synchronized lines.
+        if (converted_lines.size() != original_lines.size()) {
+          return;
+        }
+
+        // Verify that the original lyrics are still displayed.
+        for (qsizetype i = 0; i < original_lines.size(); ++i) {
+          const QTextBlock block =
+              textedit_play_lyrics_->document()->findBlockByNumber(
+                  static_cast<int>(i)
+              );
+
+          if (!block.isValid() ||
+              block.text() != original_lines.at(i)) {
+            return;
+          }
+        }
+
+        CancelLyricsClick();
+        DisableSeekToLine();
+
+        // Replace text without removing or inserting blocks.
+        for (qsizetype i = 0; i < converted_lines.size(); ++i) {
+
+          if (converted_lines.at(i) == original_lines.at(i)) {
+            continue;
+          }
+
+          const QTextBlock block =
+              textedit_play_lyrics_->document()->findBlockByNumber(
+                  static_cast<int>(i)
+              );
+
+          QString line = converted_lines.at(i);
+
+          for (const QChar c : {
+              QChar(u'\r'),
+              QChar(u'\n'),
+              QChar(QChar::ParagraphSeparator),
+              QChar(0xFDD0),
+              QChar(0xFDD1)
+          }) {
+            line.replace(c, u' ');
+          }
+
+          QTextCursor line_cursor(block);
+
+          line_cursor.setPosition(
+            block.position() + block.length() - 1,
+            QTextCursor::KeepAnchor
+          );
+
+          line_cursor.insertText(line, QTextCharFormat());
+        }
+
+        // Restore the current synchronized line formatting.
+        SetSyncedLyricsLineFormat(synced_lyrics_line_, true);
+
+        textedit_play_lyrics_->updateGeometry();
+
+        UpdateLyricsCursor(
+            textedit_play_lyrics_->viewport()->mapFromGlobal(
+                QCursor::pos()
+            )
+        );
+      }
+  );
+
+  QObject::connect(
+      process, &QProcess::errorOccurred,
+      this, [process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+          process->deleteLater();
+        }
+      }
+  );
+
+  QTimer::singleShot(5000, process, [process]() {
+    if (process->state() != QProcess::NotRunning) {
+      process->kill();
+    }
+  });
+
+  process->start(python_path, {script_path});
+
 }
 
 std::optional<qsizetype> ContextView::SyncedLyricsLineAt(const QPoint position) const {
