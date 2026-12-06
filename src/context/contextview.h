@@ -204,6 +204,13 @@ class ContextView : public QWidget {
   QString fetched_synced_lyrics_;
   QString fetched_lyrics_provider_;
   QString synced_lyrics_shown_;
+  enum class LyricsDisplayMode {
+  Original = 0,
+  Romaji = 1,
+  Both = 2
+  };
+  LyricsDisplayMode lyrics_display_mode_ = LyricsDisplayMode::Romaji;
+  quint64 lyrics_render_generation_ = 0;
   bool synced_lyrics_enabled_;
   bool synced_lyrics_click_to_seek_;
   bool synced_lyrics_bold_;

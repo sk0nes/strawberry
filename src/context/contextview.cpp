@@ -64,6 +64,7 @@
 #include <QDir>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QActionGroup>
 
 #include "core/song.h"
 #include "core/iconloader.h"
@@ -372,6 +373,61 @@ void ContextView::LyricsContextMenu(const QPoint pos) {
     menu->addSeparator();
     menu->addAction(action_edit_lyrics_);
   }
+
+  // Lyrics display mode menu.
+  menu->addSeparator();
+
+  QMenu *mode_menu = menu->addMenu(tr("Lyrics Display Mode"));
+  QActionGroup *mode_group = new QActionGroup(mode_menu);
+  mode_group->setExclusive(true);
+
+  QAction *original_action = mode_menu->addAction(tr("Original"));
+  QAction *romaji_action = mode_menu->addAction(tr("Romaji"));
+  QAction *both_action = mode_menu->addAction(tr("Original + Romaji"));
+
+  original_action->setCheckable(true);
+  romaji_action->setCheckable(true);
+  both_action->setCheckable(true);
+
+  original_action->setData(
+      static_cast<int>(LyricsDisplayMode::Original));
+  romaji_action->setData(
+      static_cast<int>(LyricsDisplayMode::Romaji));
+  both_action->setData(
+      static_cast<int>(LyricsDisplayMode::Both));
+
+  mode_group->addAction(original_action);
+  mode_group->addAction(romaji_action);
+  mode_group->addAction(both_action);
+
+  original_action->setChecked(
+      lyrics_display_mode_ == LyricsDisplayMode::Original);
+  romaji_action->setChecked(
+      lyrics_display_mode_ == LyricsDisplayMode::Romaji);
+  both_action->setChecked(
+      lyrics_display_mode_ == LyricsDisplayMode::Both);
+
+  QObject::connect(
+      mode_group, &QActionGroup::triggered,
+      this, [this](QAction *action) {
+
+        const auto mode = static_cast<LyricsDisplayMode>(action->data().toInt());
+        if (mode == lyrics_display_mode_) return;
+        lyrics_display_mode_ = mode;
+
+        Settings s;
+        s.beginGroup(ContextSettings::kSettingsGroup);
+        s.setValue(
+            ContextSettings::kLyricsDisplayMode,
+            static_cast<int>(lyrics_display_mode_)
+        );
+        s.endGroup();
+
+        synced_lyrics_shown_.clear();
+        if (song_playing_.is_valid()) SetLyricsText();
+      }
+  );
+
   menu->popup(textedit_play_lyrics_->viewport()->mapToGlobal(pos));
 
 }
@@ -425,6 +481,20 @@ void ContextView::ReloadSettings() {
 
   Settings s;
   s.beginGroup(ContextSettings::kSettingsGroup);
+  const int saved_lyrics_mode = s.value(
+      ContextSettings::kLyricsDisplayMode,
+      static_cast<int>(LyricsDisplayMode::Romaji)
+  ).toInt();
+
+  const auto new_lyrics_mode =
+      static_cast<LyricsDisplayMode>(
+          std::clamp(saved_lyrics_mode, 0, 2)
+      );
+
+  if (lyrics_display_mode_ != new_lyrics_mode) {
+    lyrics_display_mode_ = new_lyrics_mode;
+    synced_lyrics_shown_.clear();
+  }
   title_fmt_ = s.value(ContextSettings::kSettingsTitleFmt, QLatin1String(ContextSettings::kDefaultTitleFmt)).toString();
   summary_fmt_ = s.value(ContextSettings::kSettingsSummaryFmt, QLatin1String(ContextSettings::kDefaultSummaryFmt)).toString();
   action_show_album_->setChecked(s.value(ContextSettings::kAlbum, ContextSettings::kDefaultAlbum).toBool());
@@ -487,6 +557,7 @@ void ContextView::Paused() {
 
 void ContextView::Stopped() {
 
+  ++lyrics_render_generation_;
   CancelLyricsClick();
   DisableSeekToLine();
 
@@ -527,6 +598,9 @@ void ContextView::SongChanged(const Song &song) {
   else {
     CancelLyricsClick();
     DisableSeekToLine();
+    // A pending conversion belongs to the previous song, even if the lyrics match.
+    ++lyrics_render_generation_;
+    synced_lyrics_shown_.clear();
     song_prev_ = song_playing_;
     song_playing_ = song;
     widget_album_->set_song_playing(song_playing_);
@@ -709,6 +783,8 @@ void ContextView::UpdateSong(const Song &song) {
 
 void ContextView::ResetSong() {
 
+  ++lyrics_render_generation_;
+
   for (QLabel *l : std::as_const(labels_play_data_)) {
     l->clear();
   }
@@ -751,6 +827,7 @@ void ContextView::UpdateLyrics(const quint64 id, const LyricsSearchResult &resul
 void ContextView::SetLyricsText() {
 
   if (!action_show_lyrics_->isChecked()) {
+    ++lyrics_render_generation_;
     DisableSeekToLine();
     synced_lyrics_lines_.clear();
     synced_lyrics_line_ = -1;
@@ -799,6 +876,8 @@ void ContextView::SetLyricsText() {
     return;
   }
 
+  const quint64 render_generation = ++lyrics_render_generation_;
+
   DisableSeekToLine();
   synced_lyrics_lines_.clear();
   synced_lyrics_line_ = -1;
@@ -806,99 +885,105 @@ void ContextView::SetLyricsText() {
   timer_synced_lyrics_->stop();
 
   QString text;
+  QString footer;
   if (!lyrics_.isEmpty()) {
     text = lyrics_;
   }
   else if (!fetched_lyrics_.isEmpty()) {
     text = fetched_lyrics_;
     if (!fetched_lyrics_provider_.isEmpty()) {
-      text += "\n\n(Lyrics from "_L1 + fetched_lyrics_provider_ + ")\n"_L1;
+      footer = "\n\n(Lyrics from "_L1 + fetched_lyrics_provider_ + ")\n"_L1;
     }
   }
 
   if (text.isEmpty()) {
     textedit_play_lyrics_->Clear();
     textedit_play_lyrics_->hide();
+    return;
   }
-  else {
-    // Lyrics are plain text, rich text detection would render lyrics starting with something like a tag as HTML.
-    textedit_play_lyrics_->SetPlainText(text);
-    textedit_play_lyrics_->show();
 
-    // Japanese romanization prototype.
-    static const QRegularExpression japanese_pattern(
-    QStringLiteral("[ぁ-ゖァ-ヺ]")
-    );
+  // Lyrics are plain text, rich text detection would render lyrics starting with something like a tag as HTML.
+  textedit_play_lyrics_->SetPlainText(text + footer);
+  textedit_play_lyrics_->show();
 
-  if (text.contains(japanese_pattern)) {
+  if (lyrics_display_mode_ == LyricsDisplayMode::Original) return;
 
-    const QString python_path =
-      QDir::homePath() +
-      QStringLiteral("/.venvs/strawberry-romaji/bin/python");
+  // Use the same newline convention for the original and converted lyrics.
+  text.replace(u"\r\n"_s, u"\n"_s);
+  text.replace(u'\r', u'\n');
+  text.replace(QChar(QChar::LineSeparator), u'\n');
+  text.replace(QChar(QChar::ParagraphSeparator), u'\n');
 
-    const QString script_path = QStringLiteral(
-      "/mnt/DATA/Projects/strawberry-romaji-lab/romanizer.py"
-    );
+  const auto display_mode = lyrics_display_mode_;
+  static const QRegularExpression japanese_pattern(QStringLiteral("[ぁ-ゖァ-ヺ]"));
+  if (!text.contains(japanese_pattern)) return;
 
-    const QString original_text =
-      textedit_play_lyrics_->toPlainText();
+  const QString python_path = QDir::homePath() + QStringLiteral("/.venvs/strawberry-romaji/bin/python");
+  const QString script_path = QStringLiteral("/mnt/DATA/Projects/strawberry-romaji-lab/romanizer.py");
+  const QString original_text = text;
+  const QString displayed_text = textedit_play_lyrics_->toPlainText();
+  const Song song_snapshot = song_playing_;
 
-    QProcess *process = new QProcess(this);
+  QProcess *process = new QProcess(this);
 
-    // Send lyrics to the Python romanizer.
-    QObject::connect(
-      process, &QProcess::started,
-      this, [process, text]() {
-        process->write(text.toUtf8());
-        process->closeWriteChannel();
-      }
-  );
+  QObject::connect(process, &QProcess::started, this, [process, original_text]() {
+    process->write(original_text.toUtf8());
+    process->closeWriteChannel();
+  });
 
-    // Receive romanized lyrics.
-    QObject::connect(
-      process, &QProcess::finished,
-      this, [this, process, original_text](
-          int exit_code, QProcess::ExitStatus exit_status) {
+  QObject::connect(process, &QProcess::finished, this,
+                   [this, process, original_text, displayed_text, footer, song_snapshot, display_mode, render_generation](int exit_code, QProcess::ExitStatus exit_status) {
+    QString romaji = QString::fromUtf8(process->readAllStandardOutput());
+    process->deleteLater();
 
-        const QString romaji = QString::fromUtf8(
-            process->readAllStandardOutput()
-        );
+    if (exit_status != QProcess::NormalExit ||
+        exit_code != 0 ||
+        romaji.trimmed().isEmpty() ||
+        render_generation != lyrics_render_generation_ ||
+        display_mode != lyrics_display_mode_ ||
+        song_playing_ != song_snapshot ||
+        !synced_lyrics_lines_.isEmpty() ||
+        textedit_play_lyrics_->isHidden() ||
+        textedit_play_lyrics_->toPlainText() != displayed_text) {
+      return;
+    }
 
-        if (exit_status == QProcess::NormalExit &&
-            exit_code == 0 &&
-            !romaji.trimmed().isEmpty() &&
-            synced_lyrics_lines_.isEmpty() &&
-            !textedit_play_lyrics_->isHidden() &&
-            textedit_play_lyrics_->toPlainText() == original_text) {
+    romaji.replace(u"\r\n"_s, u"\n"_s);
+    romaji.replace(u'\r', u'\n');
 
-          textedit_play_lyrics_->SetPlainText(romaji);
+    const QStringList original_lines = original_text.split(u'\n', Qt::KeepEmptyParts);
+    QStringList converted_lines = romaji.split(u'\n', Qt::KeepEmptyParts);
+    // The command-line script may add a final newline when printing.
+    if (converted_lines.size() == original_lines.size() + 1 && converted_lines.constLast().isEmpty()) {
+      converted_lines.removeLast();
+    }
+
+    if (display_mode == LyricsDisplayMode::Romaji) {
+      textedit_play_lyrics_->SetPlainText(converted_lines.join(u'\n') + footer);
+    }
+    else if (display_mode == LyricsDisplayMode::Both) {
+      if (original_lines.size() != converted_lines.size()) return;
+
+      QStringList display_lines;
+      for (qsizetype i = 0; i < original_lines.size(); ++i) {
+        display_lines.append(original_lines.at(i));
+        if (!converted_lines.at(i).trimmed().isEmpty() && original_lines.at(i) != converted_lines.at(i)) {
+          display_lines.append(converted_lines.at(i));
         }
-
-        process->deleteLater();
       }
-  );
-
-  // Keep original lyrics if Python fails to start.
-  QObject::connect(
-      process, &QProcess::errorOccurred,
-      this, [process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-          process->deleteLater();
-        }
-      }
-  );
-
-  // Stop the process if it takes too long.
-  QTimer::singleShot(5000, process, [process]() {
-    if (process->state() != QProcess::NotRunning) {
-      process->kill();
+      textedit_play_lyrics_->SetPlainText(display_lines.join(u'\n') + footer);
     }
   });
 
-    process->start(python_path, {script_path});
-    }
+  QObject::connect(process, &QProcess::errorOccurred, this, [process](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart) process->deleteLater();
+  });
 
-  }
+  QTimer::singleShot(5000, process, [process]() {
+    if (process->state() != QProcess::NotRunning) process->kill();
+  });
+
+  process->start(python_path, {script_path});
 
 }
 
@@ -914,6 +999,8 @@ const std::optional<Utilities::LRCLines> &ContextView::ParseSyncedLyrics(ParsedS
 }
 
 void ContextView::SetSyncedLyricsText(const QString &provider) {
+
+  const quint64 render_generation = ++lyrics_render_generation_;
 
   CancelLyricsClick();
   DisableSeekToLine();
@@ -941,6 +1028,9 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   textedit_play_lyrics_->updateGeometry();
   UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
 
+  if (lyrics_display_mode_ == LyricsDisplayMode::Original) return;
+
+  const auto display_mode = lyrics_display_mode_;
   // Japanese romanization for synchronized lyrics.
   QStringList original_lines;
 
@@ -987,7 +1077,8 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   QObject::connect(
       process, &QProcess::finished,
       this, [this, process, original_lines,
-             lyrics_snapshot, song_snapshot](
+             lyrics_snapshot, song_snapshot,
+             display_mode, render_generation](
           int exit_code, QProcess::ExitStatus exit_status) {
 
         const QString romaji = QString::fromUtf8(
@@ -1000,6 +1091,8 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
         if (exit_status != QProcess::NormalExit ||
             exit_code != 0 ||
             romaji.trimmed().isEmpty() ||
+            render_generation != lyrics_render_generation_ ||
+            display_mode != lyrics_display_mode_ ||
             song_playing_ != song_snapshot ||
             synced_lyrics_shown_ != lyrics_snapshot ||
             synced_lyrics_lines_.size() != original_lines.size() ||
@@ -1007,8 +1100,13 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
           return;
         }
 
-        const QStringList converted_lines =
+        QStringList converted_lines =
             romaji.split(u'\n', Qt::KeepEmptyParts);
+
+        if (converted_lines.size() == original_lines.size() + 1 &&
+            converted_lines.constLast().isEmpty()) {
+          converted_lines.removeLast();
+        }
 
         // Preserve the original number of synchronized lines.
         if (converted_lines.size() != original_lines.size()) {
@@ -1034,7 +1132,8 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
         // Replace text without removing or inserting blocks.
         for (qsizetype i = 0; i < converted_lines.size(); ++i) {
 
-          if (converted_lines.at(i) == original_lines.at(i)) {
+          if (converted_lines.at(i) == original_lines.at(i) ||
+              converted_lines.at(i).trimmed().isEmpty()) {
             continue;
           }
 
@@ -1055,11 +1154,16 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
             line.replace(c, u' ');
           }
 
+          // A soft line break keeps both representations in the same QTextBlock.
+          if (display_mode == LyricsDisplayMode::Both) {
+            line = original_lines.at(i) + QChar(QChar::LineSeparator) + line;
+          }
+
           QTextCursor line_cursor(block);
 
           line_cursor.setPosition(
-            block.position() + block.length() - 1,
-            QTextCursor::KeepAnchor
+              block.position() + block.length() - 1,
+              QTextCursor::KeepAnchor
           );
 
           line_cursor.insertText(line, QTextCharFormat());

@@ -33,6 +33,7 @@ constexpr char kAlbum[] = "album_enable";
 constexpr char kTechnicalData[] = "technical_data_enable";
 constexpr char kSongLyrics[] = "song_lyrics_enable";
 constexpr char kSyncedLyrics[] = "synced_lyrics_enable";
+constexpr char kLyricsDisplayMode[] = "lyrics_display_mode";
 constexpr char kSyncedLyricsClickToSeek[] = "synced_lyrics_click_to_seek";
 constexpr char kSearchCover[] = "search_cover_enable";
 constexpr char kSearchLyrics[] = "search_lyrics_enable";
