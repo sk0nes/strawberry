@@ -18,6 +18,7 @@
  */
 
 // Modified 2026-12-07: extract Japanese lyrics romanization and process handling.
+// Modified 2026-12-07: document in-memory cache and asynchronous callbacks.
 
 #ifndef LYRICSROMANIZER_H
 #define LYRICSROMANIZER_H
@@ -30,9 +31,10 @@ class QObject;
 
 namespace LyricsRomanizer {
 
-// Converts Japanese lyrics asynchronously. On failure the callback is not
-// invoked, allowing the caller to retain the original lyrics. The context owns
-// the process and must remain alive for the callback to run.
+// Converts Japanese lyrics asynchronously, including cache hits. On failure
+// the callback is not invoked, allowing the caller to retain the original lyrics.
+// Successful results are cached in memory on the calling thread. Call from the
+// context's owning thread; the context must remain alive for the callback to run.
 void Convert(QObject *context, const QString &text, std::function<void(QString)> callback);
 
 }  // namespace LyricsRomanizer

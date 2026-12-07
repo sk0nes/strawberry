@@ -18,6 +18,7 @@
  */
 
 // Modified 2026-12-07: extract Japanese lyrics romanization and process handling.
+// Modified 2026-12-07: add bounded in-memory caching of successful conversions.
 
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include <QObject>
 #include <QDebug>
 #include <QByteArray>
+#include <QCache>
 #include <QFile>
 #include <QProcess>
 #include <QRegularExpression>
@@ -39,6 +41,16 @@ using namespace Qt::Literals::StringLiterals;
 namespace {
 
 constexpr int kRomanizationTimeoutMs = 5000;
+constexpr qsizetype kRomanizationCacheEntries = 100;
+// Bound the size of individual keys and values as well as the entry count.
+constexpr qsizetype kRomanizationCacheMaxTextLength = 64 * 1024;
+
+QCache<QString, QString> &RomanizationCache() {
+  // Convert is called on the owning context's thread. Keep the cache local to
+  // that thread so concurrent callers on different threads cannot race.
+  static thread_local QCache<QString, QString> cache(kRomanizationCacheEntries);
+  return cache;
+}
 
 QString FindPython() {
   const QString configured = qEnvironmentVariable("STRAWBERRY_ROMAJI_PYTHON");
@@ -57,6 +69,21 @@ void LyricsRomanizer::Convert(QObject *context, const QString &text, std::functi
   // treating all Han characters (including Chinese lyrics) as Japanese.
   static const QRegularExpression japanese_pattern(u"[ぁ-ゖァ-ヺ]"_s);
   if (!context || !callback || !text.contains(japanese_pattern)) return;
+
+  // Use the exact input, including line breaks, as the key. The cache stores
+  // raw romanization, not display-mode-specific text or synchronized markup.
+  if (text.size() <= kRomanizationCacheMaxTextLength) {
+    if (const QString *cached = RomanizationCache().object(text)) {
+      qInfo("Japanese romanization: cache hit.");
+      // Copy before returning to the event loop: a later insertion may evict
+      // this entry. Keep the same asynchronous, context-bound callback contract.
+      QTimer::singleShot(0, context, [result = *cached, callback = std::move(callback)]() mutable {
+        callback(std::move(result));
+      });
+      return;
+    }
+  }
+  qInfo("Japanese romanization: cache miss.");
 
   const QString python_path = FindPython();
   if (python_path.isEmpty()) {
@@ -92,7 +119,7 @@ void LyricsRomanizer::Convert(QObject *context, const QString &text, std::functi
   });
 
   QObject::connect(process, &QProcess::finished, context,
-                   [process, callback = std::move(callback)](int exit_code, QProcess::ExitStatus exit_status) {
+                   [process, text, callback = std::move(callback)](int exit_code, QProcess::ExitStatus exit_status) {
     QString result = QString::fromUtf8(process->readAllStandardOutput());
     process->deleteLater();
 
@@ -104,6 +131,11 @@ void LyricsRomanizer::Convert(QObject *context, const QString &text, std::functi
 
     result.replace(u"\r\n"_s, u"\n"_s);
     result.replace(u'\r', u'\n');
+    // Only cache successful, nonempty output. QCache owns the stored copy and
+    // evicts least-recently-used entries when the capacity is reached.
+    if (text.size() <= kRomanizationCacheMaxTextLength && result.size() <= kRomanizationCacheMaxTextLength) {
+      RomanizationCache().insert(text, new QString(result));
+    }
     callback(std::move(result));
   });
 
