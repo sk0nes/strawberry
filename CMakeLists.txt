@@ -794,6 +794,7 @@ set(SOURCES
   src/lyrics/lyricssearchrequest.h
   src/lyrics/lyricssearchresult.h
   src/lyrics/lyricsfetcher.cpp
+  src/lyrics/lyricsromanizer.cpp
   src/lyrics/lyricsfetchersearch.cpp
   src/lyrics/jsonlyricsprovider.cpp
   src/lyrics/htmllyricsprovider.cpp
@@ -1788,6 +1789,13 @@ qt_add_resources(SOURCES data/data.qrc data/icons.qrc)
 add_library(strawberry_lib STATIC ${SOURCES})
 
 target_sources(strawberry PRIVATE src/main.cpp)
+
+# Bundle the optional Japanese romanization script in the executable.
+qt_add_resources(strawberry "japanese_romanization"
+  PREFIX "/romanization"
+  BASE "${CMAKE_SOURCE_DIR}/tools/japanese-romanization"
+  FILES "${CMAKE_SOURCE_DIR}/tools/japanese-romanization/romanizer.py"
+)
 
 if(WIN32)
   target_sources(strawberry PRIVATE windres.rc)

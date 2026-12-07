@@ -17,6 +17,8 @@
  *
  */
 
+// Modified 2026-12-07: extract Japanese lyrics romanization and process handling.
+
 #include "config.h"
 
 #include <utility>
@@ -61,9 +63,6 @@
 #include <QTextCursor>
 #include <QTextBlock>
 #include <QTextCharFormat>
-#include <QDir>
-#include <QProcess>
-#include <QRegularExpression>
 #include <QActionGroup>
 
 #include "core/song.h"
@@ -79,6 +78,7 @@
 #include "collection/collectionview.h"
 #include "covermanager/albumcoverchoicecontroller.h"
 #include "lyrics/lyricsfetcher.h"
+#include "lyrics/lyricsromanizer.h"
 #include "lyrics/lyricssearchresult.h"
 #include "constants/contextsettings.h"
 #include "constants/timeconstants.h"
@@ -915,31 +915,13 @@ void ContextView::SetLyricsText() {
   text.replace(QChar(QChar::ParagraphSeparator), u'\n');
 
   const auto display_mode = lyrics_display_mode_;
-  static const QRegularExpression japanese_pattern(QStringLiteral("[ぁ-ゖァ-ヺ]"));
-  if (!text.contains(japanese_pattern)) return;
-
-  const QString python_path = QDir::homePath() + QStringLiteral("/.venvs/strawberry-romaji/bin/python");
-  const QString script_path = QStringLiteral("/mnt/DATA/Projects/strawberry-romaji-lab/romanizer.py");
   const QString original_text = text;
   const QString displayed_text = textedit_play_lyrics_->toPlainText();
   const Song song_snapshot = song_playing_;
 
-  QProcess *process = new QProcess(this);
-
-  QObject::connect(process, &QProcess::started, this, [process, original_text]() {
-    process->write(original_text.toUtf8());
-    process->closeWriteChannel();
-  });
-
-  QObject::connect(process, &QProcess::finished, this,
-                   [this, process, original_text, displayed_text, footer, song_snapshot, display_mode, render_generation](int exit_code, QProcess::ExitStatus exit_status) {
-    QString romaji = QString::fromUtf8(process->readAllStandardOutput());
-    process->deleteLater();
-
-    if (exit_status != QProcess::NormalExit ||
-        exit_code != 0 ||
-        romaji.trimmed().isEmpty() ||
-        render_generation != lyrics_render_generation_ ||
+  LyricsRomanizer::Convert(this, original_text,
+                           [this, original_text, displayed_text, footer, song_snapshot, display_mode, render_generation](QString romaji) {
+    if (render_generation != lyrics_render_generation_ ||
         display_mode != lyrics_display_mode_ ||
         song_playing_ != song_snapshot ||
         !synced_lyrics_lines_.isEmpty() ||
@@ -947,9 +929,6 @@ void ContextView::SetLyricsText() {
         textedit_play_lyrics_->toPlainText() != displayed_text) {
       return;
     }
-
-    romaji.replace(u"\r\n"_s, u"\n"_s);
-    romaji.replace(u'\r', u'\n');
 
     const QStringList original_lines = original_text.split(u'\n', Qt::KeepEmptyParts);
     QStringList converted_lines = romaji.split(u'\n', Qt::KeepEmptyParts);
@@ -974,16 +953,6 @@ void ContextView::SetLyricsText() {
       textedit_play_lyrics_->SetPlainText(display_lines.join(u'\n') + footer);
     }
   });
-
-  QObject::connect(process, &QProcess::errorOccurred, this, [process](QProcess::ProcessError error) {
-    if (error == QProcess::FailedToStart) process->deleteLater();
-  });
-
-  QTimer::singleShot(5000, process, [process]() {
-    if (process->state() != QProcess::NotRunning) process->kill();
-  });
-
-  process->start(python_path, {script_path});
 
 }
 
@@ -1047,51 +1016,14 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
 
   const QString original_text = original_lines.join(u'\n');
 
-  static const QRegularExpression japanese_pattern(
-      QStringLiteral("[ぁ-ゖァ-ヺ]")
-  );
-
-  if (!original_text.contains(japanese_pattern)) return;
-
-  const QString python_path =
-      QDir::homePath() +
-      QStringLiteral("/.venvs/strawberry-romaji/bin/python");
-
-  const QString script_path = QStringLiteral(
-      "/mnt/DATA/Projects/strawberry-romaji-lab/romanizer.py"
-  );
-
   const QString lyrics_snapshot = synced_lyrics_shown_;
   const Song song_snapshot = song_playing_;
 
-  QProcess *process = new QProcess(this);
-
-  QObject::connect(
-      process, &QProcess::started,
-      this, [process, original_text]() {
-        process->write(original_text.toUtf8());
-        process->closeWriteChannel();
-      }
-  );
-
-  QObject::connect(
-      process, &QProcess::finished,
-      this, [this, process, original_lines,
-             lyrics_snapshot, song_snapshot,
-             display_mode, render_generation](
-          int exit_code, QProcess::ExitStatus exit_status) {
-
-        const QString romaji = QString::fromUtf8(
-            process->readAllStandardOutput()
-        );
-
-        process->deleteLater();
-
-        // Ignore failed or outdated conversion results.
-        if (exit_status != QProcess::NormalExit ||
-            exit_code != 0 ||
-            romaji.trimmed().isEmpty() ||
-            render_generation != lyrics_render_generation_ ||
+  LyricsRomanizer::Convert(
+      this, original_text,
+      [this, original_lines, lyrics_snapshot, song_snapshot, display_mode, render_generation](const QString &romaji) {
+        // Ignore outdated conversion results.
+        if (render_generation != lyrics_render_generation_ ||
             display_mode != lyrics_display_mode_ ||
             song_playing_ != song_snapshot ||
             synced_lyrics_shown_ != lyrics_snapshot ||
@@ -1181,23 +1113,6 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
         );
       }
   );
-
-  QObject::connect(
-      process, &QProcess::errorOccurred,
-      this, [process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-          process->deleteLater();
-        }
-      }
-  );
-
-  QTimer::singleShot(5000, process, [process]() {
-    if (process->state() != QProcess::NotRunning) {
-      process->kill();
-    }
-  });
-
-  process->start(python_path, {script_path});
 
 }
 
