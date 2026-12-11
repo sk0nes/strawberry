@@ -64,6 +64,7 @@
 #include <QTextBlock>
 #include <QTextCharFormat>
 #include <QActionGroup>
+#include <QPalette>
 
 #include "core/song.h"
 #include "core/iconloader.h"
@@ -967,6 +968,18 @@ const std::optional<Utilities::LRCLines> &ContextView::ParseSyncedLyrics(ParsedS
 
 }
 
+static QTextCharFormat InactiveSyncedLyricsFormat(const QPalette &palette) {
+
+  QColor color = palette.color(QPalette::Text);
+  color.setAlphaF(color.alphaF() * 0.4F);
+
+  QTextCharFormat format;
+  format.setForeground(color);
+
+  return format;
+
+}
+
 void ContextView::SetSyncedLyricsText(const QString &provider) {
 
   const quint64 render_generation = ++lyrics_render_generation_;
@@ -978,7 +991,7 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   // Characters which insertText() turns into a new block are replaced, otherwise the block numbers would no longer match the lines.
   textedit_play_lyrics_->Clear();
   QTextCursor cursor(textedit_play_lyrics_->document());
-  const QTextCharFormat char_format;
+  const QTextCharFormat char_format = InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette());
   for (qsizetype i = 0; i < synced_lyrics_lines_.size(); ++i) {
     if (i > 0) cursor.insertBlock();
     QString text = synced_lyrics_lines_.at(i).text;
@@ -991,7 +1004,7 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   if (!provider.isEmpty()) {
     cursor.insertBlock();
     cursor.insertBlock();
-    cursor.insertText("(Lyrics from "_L1 + provider + u')', char_format);
+    cursor.insertText("(Lyrics from "_L1 + provider + u')', QTextCharFormat());
   }
 
   textedit_play_lyrics_->updateGeometry();
@@ -1098,7 +1111,7 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
               QTextCursor::KeepAnchor
           );
 
-          line_cursor.insertText(line, QTextCharFormat());
+          line_cursor.insertText(line, InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette()));
         }
 
         // Restore the current synchronized line formatting.
@@ -1283,11 +1296,13 @@ void ContextView::SetSyncedLyricsLineFormat(const qsizetype line, const bool act
   // Use a separate cursor, the formatting is changed without touching the text or the user's selection.
   QTextCursor cursor(first_text_block);
   cursor.setPosition(last_text_block.position() + last_text_block.length() - 1, QTextCursor::KeepAnchor);
-  QTextCharFormat char_format;
+  QTextCharFormat char_format = active
+      ? QTextCharFormat()
+      : InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette());
   char_format.setFontWeight(active && synced_lyrics_bold_ ? QFont::Bold : QFont::Normal);
   char_format.setFontItalic(active && synced_lyrics_italic_);
   if (active && synced_lyrics_color_.isValid()) char_format.setForeground(synced_lyrics_color_);
-  // Replace the format so inactive lines inherit the palette color again.
+  // Replace the format to switch between active and inactive lyrics.
   cursor.setCharFormat(char_format);
 
   // Font styles can change the line wrapping.
