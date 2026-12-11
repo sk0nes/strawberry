@@ -49,7 +49,6 @@
 #include <QVBoxLayout>
 #include <QGridLayout>
 #include <QStackedWidget>
-#include <QScrollArea>
 #include <QSpacerItem>
 #include <QLabel>
 #include <QTextEdit>
@@ -98,6 +97,7 @@
 
 #include "contextview.h"
 #include "contextalbum.h"
+#include "contextbackground.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -118,6 +118,11 @@ constexpr char kDynamicAutoScrollKey[] = "dynamic_lyrics_auto_scroll";
 constexpr char kDynamicAnimateKey[] = "dynamic_lyrics_animate";
 constexpr char kDynamicScrollDurationKey[] = "dynamic_lyrics_scroll_duration";
 
+constexpr char kDynamicBackgroundKey[] = "dynamic_lyrics_album_background";
+constexpr char kDynamicBlurKey[] = "dynamic_lyrics_background_blur";
+constexpr char kDynamicDimmingKey[] = "dynamic_lyrics_background_dimming";
+constexpr char kDynamicCrossfadeKey[] = "dynamic_lyrics_background_crossfade";
+
 struct DynamicLyricsOptions {
   int font_size = kDynamicLyricsFontSize;
   int opacity = kDynamicLyricsOpacity;
@@ -126,7 +131,15 @@ struct DynamicLyricsOptions {
   bool animate = true;
   int scroll_duration = kSyncedLyricsScrollDurationMs;
 
+  ContextBackground::Options background;
+  bool operator==(const DynamicLyricsOptions &) const = default;
+
   void Load(Settings &settings) {
+    const ContextBackground::Options defaults;
+    background.enabled = settings.value(kDynamicBackgroundKey, defaults.enabled).toBool();
+    background.blur = ReadInt(settings, kDynamicBlurKey, defaults.blur, 0, 64);
+    background.dimming = ReadInt(settings, kDynamicDimmingKey, defaults.dimming, 0, 100);
+    background.crossfade = settings.value(kDynamicCrossfadeKey, defaults.crossfade).toBool();
     font_size = ReadInt(settings, kDynamicFontSizeKey, kDynamicLyricsFontSize, 8, 22);
     opacity = ReadInt(settings, kDynamicOpacityKey, kDynamicLyricsOpacity, 20, 100);
     spacing = ReadInt(settings, kDynamicSpacingKey, kSyncedLyricsBlockSpacing, 0, 20);
@@ -136,6 +149,10 @@ struct DynamicLyricsOptions {
   }
 
   void Save(Settings &settings) const {
+    settings.setValue(kDynamicBackgroundKey, background.enabled);
+    settings.setValue(kDynamicBlurKey, background.blur);
+    settings.setValue(kDynamicDimmingKey, background.dimming);
+    settings.setValue(kDynamicCrossfadeKey, background.crossfade);
     settings.setValue(kDynamicFontSizeKey, font_size);
     settings.setValue(kDynamicOpacityKey, opacity);
     settings.setValue(kDynamicSpacingKey, spacing);
@@ -215,7 +232,7 @@ ContextView::ContextView(QWidget *parent)
       layout_container_(new QVBoxLayout()),
       widget_scrollarea_(new QWidget(this)),
       layout_scrollarea_(new QVBoxLayout()),
-      scrollarea_(new QScrollArea(this)),
+      scrollarea_(new ContextBackground(this)),
       textedit_top_(new ResizableTextEdit(this)),
       widget_album_(new ContextAlbum(this)),
       widget_stacked_(new QStackedWidget(this)),
@@ -604,6 +621,19 @@ void ContextView::LyricsContextMenu(const QPoint pos) {
     duration->setEnabled(auto_scroll->isChecked());
     QObject::connect(auto_scroll, &QCheckBox::toggled, duration, &QWidget::setEnabled);
 
+    QCheckBox *background = new QCheckBox(tr("Enable dynamic album background"), &dialog);
+    background->setChecked(options.background.enabled);
+    form.addRow(background);
+    QSpinBox *blur = add_spin(tr("Background blur intensity:"), 0, 64, options.background.blur, QString(), 1);
+    QSpinBox *dimming = add_spin(tr("Background dimming intensity:"), 0, 100, options.background.dimming, u"%"_s, 5);
+    QCheckBox *crossfade = new QCheckBox(tr("Enable background crossfade"), &dialog);
+    crossfade->setChecked(options.background.crossfade);
+    form.addRow(crossfade);
+    for (QWidget *control : QList<QWidget*>{blur, dimming, crossfade}) {
+      control->setEnabled(background->isChecked());
+      QObject::connect(background, &QCheckBox::toggled, control, &QWidget::setEnabled);
+    }
+
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel |
                                                    QDialogButtonBox::RestoreDefaults, &dialog);
     form.addRow(buttons);
@@ -617,22 +647,30 @@ void ContextView::LyricsContextMenu(const QPoint pos) {
       auto_scroll->setChecked(defaults.auto_scroll);
       animate->setChecked(defaults.animate);
       duration->setValue(defaults.scroll_duration);
+      background->setChecked(defaults.background.enabled);
+      blur->setValue(defaults.background.blur);
+      dimming->setValue(defaults.background.dimming);
+      crossfade->setChecked(defaults.background.crossfade);
     });
 
     if (dialog.exec() != QDialog::Accepted) return;
+    const DynamicLyricsOptions saved = options;
     options.font_size = font_size->value();
     options.opacity = opacity->value();
     options.spacing = spacing->value();
     options.auto_scroll = auto_scroll->isChecked();
     options.animate = animate->isChecked();
     options.scroll_duration = duration->value();
+    const bool text_options_changed = options != saved;
+    options.background = {background->isChecked(), blur->value(), dimming->value(), crossfade->isChecked()};
     {
       Settings settings;
       settings.beginGroup(ContextSettings::kSettingsGroup);
       options.Save(settings);
       settings.endGroup();
     }
-    ReloadSettings();
+    if (text_options_changed) ReloadSettings();
+    else scrollarea_->SetOptions(options.background);
   });
 
   menu->popup(textedit_play_lyrics_->viewport()->mapToGlobal(pos));
@@ -736,6 +774,7 @@ void ContextView::ReloadSettings() {
   FinishSyncedLyricsTransition(textedit_play_lyrics_);
   StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
   dynamic_options.ApplyTo(textedit_play_lyrics_);
+  scrollarea_->SetOptions(dynamic_options.background);
   if (QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollarea_->verticalScrollBar())) {
     animation->setDuration(dynamic_options.scroll_duration);
   }
@@ -816,6 +855,7 @@ void ContextView::Stopped() {
   // Ignore a pending lyrics search, so a late result does not show lyrics or restart the timer with no song playing.
   lyrics_id_ = -1;
   image_original_ = QImage();
+  scrollarea_->SetArtwork(QImage());
   widget_album_->SetImage();
 
 }
@@ -830,6 +870,8 @@ void ContextView::Seeked(const qint64 microseconds) {
 }
 
 void ContextView::SongChanged(const Song &song) {
+
+  if (song != song_playing_) scrollarea_->AwaitArtwork();
 
   // Changed lyrics, for example from editing the tags of the playing song, need a full update to be shown.
   if (widget_stacked_->currentWidget() == widget_play_ && song_playing_.is_valid() && song == song_playing_ && song.title() == song_playing_.title() && song.album() == song_playing_.album() && song.artist() == song_playing_.artist() && song.lyrics() == song_playing_.lyrics() && song.synced_lyrics() == song_playing_.synced_lyrics()) {
@@ -1699,12 +1741,14 @@ void ContextView::UpdateSyncedLyricsLine(const qint64 position_msec) {
 
 }
 
-void ContextView::AlbumCoverLoaded(const Song &song, const QImage &image) {
+void ContextView::AlbumCoverLoaded(const Song &song, const QImage &image, const bool has_artwork) {
 
-  if (song != song_playing_ || image == image_original_) return;
-
-  widget_album_->SetImage(image);
-  image_original_ = image;
+  if (!song_playing_.is_valid() || song != song_playing_) return;
+  if (image != image_original_) {
+    widget_album_->SetImage(image);
+    image_original_ = image;
+  }
+  scrollarea_->SetArtwork(has_artwork ? image_original_ : QImage());
 
 }
 

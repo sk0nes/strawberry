@@ -143,7 +143,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   bool LoadUrl(const QString &url) override;
 
  Q_SIGNALS:
-  void AlbumCoverReady(const Song &song, const QImage &image);
+  void AlbumCoverReady(const Song &song, const QImage &image, const bool has_artwork);
   void SearchCoverInProgress();
   // Signals that stop playing after track was toggled.
   void StopAfterToggled(const bool stop);

@@ -46,7 +46,6 @@ class QLabel;
 class QStackedWidget;
 class QVBoxLayout;
 class QGridLayout;
-class QScrollArea;
 class QSpacerItem;
 class QContextMenuEvent;
 class QShowEvent;
@@ -57,6 +56,7 @@ class QDropEvent;
 class QPoint;
 
 class ResizableTextEdit;
+class ContextBackground;
 class CollectionView;
 class AlbumCoverChoiceController;
 class LyricsProviders;
@@ -141,7 +141,7 @@ class ContextView : public QWidget {
   void Stopped();
   void Seeked(const qint64 microseconds);
   void SongChanged(const Song &song);
-  void AlbumCoverLoaded(const Song &song, const QImage &image);
+  void AlbumCoverLoaded(const Song &song, const QImage &image, const bool has_artwork = true);
 
  private:
   CollectionView *collectionview_;
@@ -166,7 +166,7 @@ class ContextView : public QWidget {
   QVBoxLayout *layout_container_;
   QWidget *widget_scrollarea_;
   QVBoxLayout *layout_scrollarea_;
-  QScrollArea *scrollarea_;
+  ContextBackground *scrollarea_;
   ResizableTextEdit *textedit_top_;
   ContextAlbum *widget_album_;
   QStackedWidget *widget_stacked_;

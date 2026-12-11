@@ -673,6 +673,7 @@ set(SOURCES
   src/equalizer/equalizerslider.cpp
 
   src/context/contextview.cpp
+  src/context/contextbackground.cpp
   src/context/contextalbum.cpp
 
   src/collection/collectionmanager.cpp

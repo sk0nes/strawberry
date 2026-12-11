@@ -24,10 +24,15 @@
 #include <QImage>
 #include <QColor>
 #include <QStackedWidget>
+#include <QScrollArea>
+#include <QTextCursor>
+#include <QTextEdit>
 #include <QTest>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
+#include "core/settings.h"
+#include "constants/contextsettings.h"
 #include "collection/collectionview.h"
 #include "covermanager/albumcoverchoicecontroller.h"
 #include "lyrics/lyricsproviders.h"
@@ -104,6 +109,62 @@ TEST_F(ContextViewTest, StoppedIsShownWhenFadeFinishes) {
 
   context_view_.Stopped();
   EXPECT_TRUE(QTest::qWaitFor([this, widget_stop]() { return widget_stacked_->currentWidget() == widget_stop; }, 5000));
+
+}
+
+// Sample inside the editor: a painted viewport can still be completely hidden
+// behind the scroll content or the text editor's own background.
+TEST_F(ContextViewTest, ArtworkShowsBehindLyricsAndPlaceholderRestoresTheme) {
+
+  Settings settings;
+  settings.beginGroup(ContextSettings::kSettingsGroup);
+  settings.setValue("dynamic_lyrics_album_background", true);
+  settings.setValue("dynamic_lyrics_background_dimming", 0);
+  context_view_.ReloadSettings();
+  settings.remove("dynamic_lyrics_album_background");
+  settings.remove("dynamic_lyrics_background_dimming");
+
+  context_view_.setStyleSheet(u"#context-widget-scrollarea { background-color: white; }"_s);
+  Song song = SongWithUrl(u"file:///lyrics.flac"_s);
+  song.set_lyrics(u"First line\nSecond line"_s);
+  context_view_.SongChanged(song);
+  context_view_.resize(320, 720);
+  context_view_.show();
+  auto *editor = widget_stacked_->findChild<QTextEdit*>();
+  ASSERT_NE(nullptr, editor);
+  auto *area = context_view_.findChild<QScrollArea*>(u"context-scrollarea"_s);
+  ASSERT_NE(nullptr, area);
+  area->ensureWidgetVisible(editor);
+
+  const QPoint sample = editor->viewport()->mapTo(&context_view_, QPoint(editor->viewport()->width() - 8, 8));
+  ASSERT_TRUE(context_view_.rect().contains(sample));
+  const auto pixel = [&]() {
+    const QPixmap pixmap = context_view_.grab();
+    return pixmap.toImage().pixelColor(sample * pixmap.devicePixelRatio());
+  };
+  QTextCursor selection(editor->document());
+  selection.select(QTextCursor::WordUnderCursor);
+  editor->setTextCursor(selection);
+  const QRect geometry = editor->geometry();
+  const QColor theme = pixel();
+  const QImage cover = Cover();
+  context_view_.AlbumCoverLoaded(song, cover);
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return pixel() == QColor(Qt::red); }));
+
+  EXPECT_EQ(selection.selectedText(), editor->textCursor().selectedText());
+  EXPECT_EQ(geometry, editor->geometry());
+
+  // A non-null loader placeholder can even have the same pixels as the cover.
+  context_view_.AlbumCoverLoaded(song, cover, false);
+  EXPECT_TRUE(QTest::qWaitFor([&]() { return pixel() == theme; }));
+
+  Song next = SongWithUrl(u"file:///other.flac"_s);
+  next.set_lyrics(song.lyrics());
+  context_view_.AlbumCoverLoaded(song, cover);
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return pixel() == QColor(Qt::red); }));
+  context_view_.SongChanged(next);
+  context_view_.AlbumCoverLoaded(song, cover);
+  EXPECT_TRUE(QTest::qWaitFor([&]() { return pixel() == theme; }));
 
 }
 
