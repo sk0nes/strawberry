@@ -91,6 +91,7 @@ using namespace Qt::Literals::StringLiterals;
 
 namespace {
 constexpr qint64 kSyncedLyricsMaxUpdateTimeMs = 250;
+constexpr qreal kSyncedLyricsActiveFontScale = 1.35;
 }  // namespace
 
 ContextView::ContextView(QWidget *parent)
@@ -1301,8 +1302,19 @@ void ContextView::SetSyncedLyricsLineFormat(const qsizetype line, const bool act
       : InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette());
   char_format.setFontWeight(active && synced_lyrics_bold_ ? QFont::Bold : QFont::Normal);
   char_format.setFontItalic(active && synced_lyrics_italic_);
-  if (active && synced_lyrics_color_.isValid()) char_format.setForeground(synced_lyrics_color_);
-  // Replace the format to switch between active and inactive lyrics.
+  if (active) {
+    if (synced_lyrics_color_.isValid()) char_format.setForeground(synced_lyrics_color_);
+
+    // Scale the document's normal font, not the previously formatted line.
+    const QFont base_font = textedit_play_lyrics_->document()->defaultFont();
+    if (base_font.pointSizeF() > 0) {
+      char_format.setFontPointSize(base_font.pointSizeF() * kSyncedLyricsActiveFontScale);
+    }
+    else if (base_font.pixelSize() > 0) {
+      char_format.setProperty(QTextFormat::FontPixelSize, qRound(base_font.pixelSize() * kSyncedLyricsActiveFontScale));
+    }
+  }
+  // Replace the format so inactive lines inherit the normal font size again.
   cursor.setCharFormat(char_format);
 
   // Font styles can change the line wrapping.
