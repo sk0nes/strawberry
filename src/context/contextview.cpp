@@ -36,6 +36,7 @@
 #include <QImage>
 #include <QFont>
 #include <QSize>
+#include <QRectF>
 #include <QSizePolicy>
 #include <QMenu>
 #include <QAction>
@@ -59,12 +60,23 @@
 #include <QShowEvent>
 #include <QHideEvent>
 #include <QTimer>
+#include <QPropertyAnimation>
+#include <QVariantAnimation>
+#include <QColor>
+#include <QEasingCurve>
 #include <QTextDocument>
 #include <QTextCursor>
 #include <QTextBlock>
+#include <QTextBlockFormat>
 #include <QTextCharFormat>
 #include <QActionGroup>
 #include <QPalette>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QPushButton>
 
 #include "core/song.h"
 #include "core/iconloader.h"
@@ -91,7 +103,100 @@ using namespace Qt::Literals::StringLiterals;
 
 namespace {
 constexpr qint64 kSyncedLyricsMaxUpdateTimeMs = 250;
-constexpr qreal kSyncedLyricsActiveFontScale = 1.35;
+constexpr int kSyncedLyricsBlockSpacing = 8;
+constexpr int kSyncedLyricsScrollDurationMs = 400;
+constexpr int kSyncedLyricsTransitionDurationMs = 200;
+constexpr int kDynamicLyricsFontSize = 14;
+constexpr int kDynamicLyricsOpacity = 40;
+
+// Keep the experimental settings local to this translation unit. Cache values
+// on the editor so animation frames never read persistent settings.
+constexpr char kDynamicFontSizeKey[] = "dynamic_lyrics_font_size";
+constexpr char kDynamicOpacityKey[] = "dynamic_lyrics_inactive_opacity";
+constexpr char kDynamicSpacingKey[] = "dynamic_lyrics_spacing";
+constexpr char kDynamicAutoScrollKey[] = "dynamic_lyrics_auto_scroll";
+constexpr char kDynamicAnimateKey[] = "dynamic_lyrics_animate";
+constexpr char kDynamicScrollDurationKey[] = "dynamic_lyrics_scroll_duration";
+
+struct DynamicLyricsOptions {
+  int font_size = kDynamicLyricsFontSize;
+  int opacity = kDynamicLyricsOpacity;
+  int spacing = kSyncedLyricsBlockSpacing;
+  bool auto_scroll = true;
+  bool animate = true;
+  int scroll_duration = kSyncedLyricsScrollDurationMs;
+
+  void Load(Settings &settings) {
+    font_size = ReadInt(settings, kDynamicFontSizeKey, kDynamicLyricsFontSize, 8, 22);
+    opacity = ReadInt(settings, kDynamicOpacityKey, kDynamicLyricsOpacity, 20, 100);
+    spacing = ReadInt(settings, kDynamicSpacingKey, kSyncedLyricsBlockSpacing, 0, 20);
+    auto_scroll = settings.value(kDynamicAutoScrollKey, true).toBool();
+    animate = settings.value(kDynamicAnimateKey, true).toBool();
+    scroll_duration = ReadInt(settings, kDynamicScrollDurationKey, kSyncedLyricsScrollDurationMs, 100, 1000);
+  }
+
+  void Save(Settings &settings) const {
+    settings.setValue(kDynamicFontSizeKey, font_size);
+    settings.setValue(kDynamicOpacityKey, opacity);
+    settings.setValue(kDynamicSpacingKey, spacing);
+    settings.setValue(kDynamicAutoScrollKey, auto_scroll);
+    settings.setValue(kDynamicAnimateKey, animate);
+    settings.setValue(kDynamicScrollDurationKey, scroll_duration);
+  }
+
+  void ApplyTo(QTextEdit *editor) const {
+    editor->setProperty(kDynamicFontSizeKey, font_size);
+    editor->setProperty(kDynamicOpacityKey, opacity);
+    editor->setProperty(kDynamicSpacingKey, spacing);
+    editor->setProperty(kDynamicAutoScrollKey, auto_scroll);
+    editor->setProperty(kDynamicAnimateKey, animate);
+  }
+
+ private:
+  static int ReadInt(Settings &settings, const char *key, const int fallback, const int minimum, const int maximum) {
+    bool ok = false;
+    const int value = settings.value(key, fallback).toInt(&ok);
+    return ok ? std::clamp(value, minimum, maximum) : fallback;
+  }
+};
+
+QVariant DynamicLyricsOption(const QTextEdit *editor, const char *key, const QVariant &fallback) {
+  const QVariant value = editor->property(key);
+  return value.isValid() ? value : fallback;
+}
+
+QTextCharFormat InactiveSyncedLyricsFormat(const QTextEdit *editor) {
+  QColor color = editor->palette().color(QPalette::Text);
+  const int opacity = DynamicLyricsOption(editor, kDynamicOpacityKey, kDynamicLyricsOpacity).toInt();
+  color.setAlphaF(color.alphaF() * opacity / 100.0);
+  QTextCharFormat format;
+  format.setForeground(color);
+  return format;
+}
+
+QVariantAnimation *SyncedLyricsTransition(QTextEdit *editor) {
+  return editor->findChild<QVariantAnimation*>(u"synced-lyrics-text-transition"_s, Qt::FindDirectChildrenOnly);
+}
+
+void FinishSyncedLyricsTransition(QTextEdit *editor) {
+  QVariantAnimation *animation = SyncedLyricsTransition(editor);
+  if (!animation || animation->state() != QAbstractAnimation::Running) return;
+  // Settle the old colors before starting a new transition.
+  animation->setCurrentTime(animation->duration());
+  animation->stop();
+}
+
+void StopSyncedLyricsTransition(QTextEdit *editor) {
+  if (QVariantAnimation *animation = SyncedLyricsTransition(editor)) animation->stop();
+}
+
+QPropertyAnimation *SyncedLyricsScrollAnimation(QScrollBar *scrollbar) {
+  return scrollbar->findChild<QPropertyAnimation*>(u"synced-lyrics-scroll-animation"_s, Qt::FindDirectChildrenOnly);
+}
+
+void StopSyncedLyricsScroll(QScrollBar *scrollbar) {
+  if (QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollbar)) animation->stop();
+}
 }  // namespace
 
 ContextView::ContextView(QWidget *parent)
@@ -157,6 +262,24 @@ ContextView::ContextView(QWidget *parent)
   scrollarea_->setContentsMargins(0, 0, 0, 0);
   scrollarea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   scrollarea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+  // Reuse one animation for the outer scrollbar rather than allocating one per line.
+  QScrollBar *lyrics_scrollbar = scrollarea_->verticalScrollBar();
+  QPropertyAnimation *lyrics_scroll_animation = new QPropertyAnimation(lyrics_scrollbar, "value", lyrics_scrollbar);
+  lyrics_scroll_animation->setObjectName(u"synced-lyrics-scroll-animation"_s);
+  lyrics_scroll_animation->setDuration(kSyncedLyricsScrollDurationMs);
+  lyrics_scroll_animation->setEasingCurve(QEasingCurve::OutCubic);
+  QObject::connect(lyrics_scrollbar, &QScrollBar::sliderPressed, lyrics_scroll_animation, &QPropertyAnimation::stop);
+  QObject::connect(lyrics_scrollbar, &QScrollBar::actionTriggered, lyrics_scroll_animation, &QPropertyAnimation::stop);
+  QObject::connect(lyrics_scrollbar, &QScrollBar::sliderPressed, this, [this]() {
+    FinishSyncedLyricsTransition(textedit_play_lyrics_);
+  });
+  QObject::connect(lyrics_scrollbar, &QScrollBar::actionTriggered, this, [this]() {
+    FinishSyncedLyricsTransition(textedit_play_lyrics_);
+  });
+  QObject::connect(lyrics_scroll_animation, &QPropertyAnimation::finished, this, [this]() {
+    if (textedit_play_lyrics_->isVisible()) UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
+  });
 
   widget_scrollarea_->setObjectName(u"context-widget-scrollarea"_s);
   widget_scrollarea_->setLayout(layout_scrollarea_);
@@ -226,6 +349,14 @@ ContextView::ContextView(QWidget *parent)
 
   widget_play_data_->setLayout(layout_play_data_);
 
+  // One reusable animation for the outgoing and incoming synchronized lyric groups.
+  QVariantAnimation *lyrics_transition = new QVariantAnimation(textedit_play_lyrics_);
+  lyrics_transition->setObjectName(u"synced-lyrics-text-transition"_s);
+  lyrics_transition->setDuration(kSyncedLyricsTransitionDurationMs);
+  lyrics_transition->setEasingCurve(QEasingCurve::OutCubic);
+  lyrics_transition->setStartValue(0.0);
+  lyrics_transition->setEndValue(1.0);
+
   textedit_play_lyrics_->setReadOnly(true);
   textedit_play_lyrics_->setFrameShape(QFrame::NoFrame);
   // The active synchronized lyrics line is marked by changing the formatting, which should not end up in an undo stack.
@@ -239,7 +370,10 @@ ContextView::ContextView(QWidget *parent)
   textedit_play_lyrics_->viewport()->setMouseTracking(true);
 
   QObject::connect(textedit_play_lyrics_, &QTextEdit::selectionChanged, this, [this]() {
-    if (textedit_play_lyrics_->textCursor().hasSelection()) CancelLyricsClick();
+    if (textedit_play_lyrics_->textCursor().hasSelection()) {
+      StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+      CancelLyricsClick();
+    }
   });
   QObject::connect(scrollarea_->verticalScrollBar(), &QScrollBar::valueChanged, this, &ContextView::CancelLyricsClick);
   QObject::connect(textedit_play_lyrics_->verticalScrollBar(), &QScrollBar::valueChanged, this, &ContextView::CancelLyricsClick);
@@ -307,6 +441,8 @@ void ContextView::showEvent(QShowEvent *e) {
 
 void ContextView::hideEvent(QHideEvent *e) {
 
+  FinishSyncedLyricsTransition(textedit_play_lyrics_);
+  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
   timer_synced_lyrics_->stop();
 
   QWidget::hideEvent(e);
@@ -430,6 +566,75 @@ void ContextView::LyricsContextMenu(const QPoint pos) {
       }
   );
 
+  menu->addSeparator();
+  QAction *dynamic_settings_action = menu->addAction(tr("Dynamic Lyrics Settings..."));
+  QObject::connect(dynamic_settings_action, &QAction::triggered, this, [this]() {
+    DynamicLyricsOptions options;
+    {
+      Settings settings;
+      settings.beginGroup(ContextSettings::kSettingsGroup);
+      options.Load(settings);
+      settings.endGroup();
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Dynamic Lyrics Settings"));
+    QFormLayout form(&dialog);
+    const auto add_spin = [&dialog, &form](const QString &label, const int minimum, const int maximum,
+                                          const int value, const QString &suffix, const int step) {
+      QSpinBox *spin = new QSpinBox(&dialog);
+      spin->setRange(minimum, maximum);
+      spin->setSingleStep(step);
+      spin->setSuffix(suffix);
+      spin->setValue(value);
+      form.addRow(label, spin);
+      return spin;
+    };
+
+    QSpinBox *font_size = add_spin(tr("Lyrics font size:"), 8, 22, options.font_size, tr(" pt"), 1);
+    QSpinBox *opacity = add_spin(tr("Inactive lyrics opacity:"), 20, 100, options.opacity, u"%"_s, 5);
+    QSpinBox *spacing = add_spin(tr("Lyrics spacing:"), 0, 20, options.spacing, tr(" px"), 1);
+    QCheckBox *auto_scroll = new QCheckBox(tr("Enable auto-scrolling"), &dialog);
+    auto_scroll->setChecked(options.auto_scroll);
+    form.addRow(auto_scroll);
+    QCheckBox *animate = new QCheckBox(tr("Enable animated text transitions"), &dialog);
+    animate->setChecked(options.animate);
+    form.addRow(animate);
+    QSpinBox *duration = add_spin(tr("Scroll animation duration:"), 100, 1000, options.scroll_duration, tr(" ms"), 50);
+    duration->setEnabled(auto_scroll->isChecked());
+    QObject::connect(auto_scroll, &QCheckBox::toggled, duration, &QWidget::setEnabled);
+
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel |
+                                                   QDialogButtonBox::RestoreDefaults, &dialog);
+    form.addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog, [=]() {
+      const DynamicLyricsOptions defaults;
+      font_size->setValue(defaults.font_size);
+      opacity->setValue(defaults.opacity);
+      spacing->setValue(defaults.spacing);
+      auto_scroll->setChecked(defaults.auto_scroll);
+      animate->setChecked(defaults.animate);
+      duration->setValue(defaults.scroll_duration);
+    });
+
+    if (dialog.exec() != QDialog::Accepted) return;
+    options.font_size = font_size->value();
+    options.opacity = opacity->value();
+    options.spacing = spacing->value();
+    options.auto_scroll = auto_scroll->isChecked();
+    options.animate = animate->isChecked();
+    options.scroll_duration = duration->value();
+    {
+      Settings settings;
+      settings.beginGroup(ContextSettings::kSettingsGroup);
+      options.Save(settings);
+      settings.endGroup();
+    }
+    ReloadSettings();
+  });
+
   menu->popup(textedit_play_lyrics_->viewport()->mapToGlobal(pos));
 
 }
@@ -523,10 +728,41 @@ void ContextView::ReloadSettings() {
   synced_lyrics_italic_ = s.value(ContextSettings::kSyncedLyricsItalic, ContextSettings::kDefaultSyncedLyricsItalic).toBool();
   synced_lyrics_color_ = s.value(ContextSettings::kSyncedLyricsSystemColor, ContextSettings::kDefaultSyncedLyricsSystemColor).toBool()
                             ? QColor() : s.value(ContextSettings::kSyncedLyricsColor).value<QColor>();
+  DynamicLyricsOptions dynamic_options;
+  dynamic_options.Load(s);
   s.endGroup();
 
+  // Finish old animations before applying new settings, including when paused.
+  FinishSyncedLyricsTransition(textedit_play_lyrics_);
+  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  dynamic_options.ApplyTo(textedit_play_lyrics_);
+  if (QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollarea_->verticalScrollBar())) {
+    animation->setDuration(dynamic_options.scroll_duration);
+  }
   UpdateFonts();
-  // Refresh the current line even when playback is paused or its timestamp has not changed.
+
+  // Reformat the existing synchronized blocks in place. Do not replace lyrics,
+  // invalidate a pending romanization, or introduce new timestamp blocks.
+  if (!synced_lyrics_lines_.isEmpty()) {
+    const QTextCharFormat inactive_format = InactiveSyncedLyricsFormat(textedit_play_lyrics_);
+    QTextDocument *document = textedit_play_lyrics_->document();
+    QTextCursor batch(document);
+    batch.beginEditBlock();
+    for (qsizetype i = 0; i < synced_lyrics_lines_.size(); ++i) {
+      const QTextBlock block = document->findBlockByNumber(static_cast<int>(i));
+      if (!block.isValid()) break;
+      QTextCursor cursor(block);
+      QTextBlockFormat block_format = block.blockFormat();
+      block_format.setBottomMargin(dynamic_options.spacing);
+      cursor.setBlockFormat(block_format);
+      if (block.length() > 1) {
+        cursor.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
+        cursor.setCharFormat(inactive_format);
+      }
+    }
+    batch.endEditBlock();
+    textedit_play_lyrics_->updateGeometry();
+  }
   SetSyncedLyricsLineFormat(synced_lyrics_line_, true);
 
   if (widget_stacked_->currentWidget() == widget_stop_) {
@@ -559,6 +795,8 @@ void ContextView::Paused() {
 
 void ContextView::Stopped() {
 
+  StopSyncedLyricsTransition(textedit_play_lyrics_);
+  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
   ++lyrics_render_generation_;
   CancelLyricsClick();
   DisableSeekToLine();
@@ -601,6 +839,8 @@ void ContextView::SongChanged(const Song &song) {
     CancelLyricsClick();
     DisableSeekToLine();
     // A pending conversion belongs to the previous song, even if the lyrics match.
+    StopSyncedLyricsTransition(textedit_play_lyrics_);
+    StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
     ++lyrics_render_generation_;
     synced_lyrics_shown_.clear();
     song_prev_ = song_playing_;
@@ -701,9 +941,13 @@ void ContextView::UpdateFonts() {
   for (QLabel *l : std::as_const(labels_play_all_)) {
     l->setFont(font_normal_);
   }
+  QFont lyrics_font = font_normal_;
+  lyrics_font.setPointSize(DynamicLyricsOption(textedit_play_lyrics_, kDynamicFontSizeKey, kDynamicLyricsFontSize).toInt());
   for (QTextEdit *e : std::as_const(textedit_play_)) {
-    e->setFont(font_normal_);
+    e->setFont(e == textedit_play_lyrics_ ? lyrics_font : font_normal_);
   }
+  textedit_play_lyrics_->document()->setDefaultFont(lyrics_font);
+  textedit_play_lyrics_->updateGeometry();
 
 }
 
@@ -785,6 +1029,8 @@ void ContextView::UpdateSong(const Song &song) {
 
 void ContextView::ResetSong() {
 
+  StopSyncedLyricsTransition(textedit_play_lyrics_);
+  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
   ++lyrics_render_generation_;
 
   for (QLabel *l : std::as_const(labels_play_data_)) {
@@ -829,6 +1075,8 @@ void ContextView::UpdateLyrics(const quint64 id, const LyricsSearchResult &resul
 void ContextView::SetLyricsText() {
 
   if (!action_show_lyrics_->isChecked()) {
+    StopSyncedLyricsTransition(textedit_play_lyrics_);
+    StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
     ++lyrics_render_generation_;
     DisableSeekToLine();
     synced_lyrics_lines_.clear();
@@ -878,6 +1126,8 @@ void ContextView::SetLyricsText() {
     return;
   }
 
+  StopSyncedLyricsTransition(textedit_play_lyrics_);
+  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
   const quint64 render_generation = ++lyrics_render_generation_;
 
   DisableSeekToLine();
@@ -969,20 +1219,10 @@ const std::optional<Utilities::LRCLines> &ContextView::ParseSyncedLyrics(ParsedS
 
 }
 
-static QTextCharFormat InactiveSyncedLyricsFormat(const QPalette &palette) {
-
-  QColor color = palette.color(QPalette::Text);
-  color.setAlphaF(color.alphaF() * 0.4F);
-
-  QTextCharFormat format;
-  format.setForeground(color);
-
-  return format;
-
-}
-
 void ContextView::SetSyncedLyricsText(const QString &provider) {
 
+  StopSyncedLyricsTransition(textedit_play_lyrics_);
+  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
   const quint64 render_generation = ++lyrics_render_generation_;
 
   CancelLyricsClick();
@@ -992,9 +1232,13 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   // Characters which insertText() turns into a new block are replaced, otherwise the block numbers would no longer match the lines.
   textedit_play_lyrics_->Clear();
   QTextCursor cursor(textedit_play_lyrics_->document());
-  const QTextCharFormat char_format = InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette());
+  const QTextCharFormat char_format = InactiveSyncedLyricsFormat(textedit_play_lyrics_);
+  // Space synchronized blocks without separating the original text and its romaji.
+  QTextBlockFormat block_format;
+  block_format.setBottomMargin(DynamicLyricsOption(textedit_play_lyrics_, kDynamicSpacingKey, kSyncedLyricsBlockSpacing).toInt());
+  cursor.setBlockFormat(block_format);
   for (qsizetype i = 0; i < synced_lyrics_lines_.size(); ++i) {
-    if (i > 0) cursor.insertBlock();
+    if (i > 0) cursor.insertBlock(block_format, char_format);
     QString text = synced_lyrics_lines_.at(i).text;
     for (const QChar c : {QChar(u'\r'), QChar(u'\n'), QChar(QChar::ParagraphSeparator), QChar(0xFDD0), QChar(0xFDD1)}) {
       text.replace(c, u' ');
@@ -1003,8 +1247,9 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
   }
 
   if (!provider.isEmpty()) {
-    cursor.insertBlock();
-    cursor.insertBlock();
+    // Keep the provider attribution and its separator at their default formatting.
+    cursor.insertBlock(QTextBlockFormat(), QTextCharFormat());
+    cursor.insertBlock(QTextBlockFormat(), QTextCharFormat());
     cursor.insertText("(Lyrics from "_L1 + provider + u')', QTextCharFormat());
   }
 
@@ -1072,6 +1317,7 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
           }
         }
 
+        FinishSyncedLyricsTransition(textedit_play_lyrics_);
         CancelLyricsClick();
         DisableSeekToLine();
 
@@ -1112,7 +1358,7 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
               QTextCursor::KeepAnchor
           );
 
-          line_cursor.insertText(line, InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette()));
+          line_cursor.insertText(line, InactiveSyncedLyricsFormat(textedit_play_lyrics_));
         }
 
         // Restore the current synchronized line formatting.
@@ -1206,6 +1452,12 @@ void ContextView::CancelLyricsClick() {
 bool ContextView::eventFilter(QObject *watched, QEvent *event) {
 
   if (watched != textedit_play_lyrics_->viewport()) return QWidget::eventFilter(watched, event);
+  // Stop motion before hit testing a click or starting a manual scroll/selection.
+  if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Wheel ||
+      event->type() == QEvent::ContextMenu || event->type() == QEvent::Hide) {
+    FinishSyncedLyricsTransition(textedit_play_lyrics_);
+    StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  }
   // QTextEdit changes its viewport cursor during mouse handling; retain the lyric hover cursor.
   if (event->type() == QEvent::CursorChange) {
     if (synced_lyrics_lines_.isEmpty() || !synced_lyrics_click_to_seek_) lyrics_cursor_shape_ = Qt::IBeamCursor;
@@ -1280,45 +1532,95 @@ bool ContextView::eventFilter(QObject *watched, QEvent *event) {
 
 }
 
-void ContextView::SetSyncedLyricsLineFormat(const qsizetype line, const bool active) {
+// Animate only the foreground color; all lyrics inherit the same font metrics.
+// This preserves block numbers, soft line breaks and stable wrapping.
+static std::optional<qsizetype> ApplySyncedLyricsEmphasis(QTextEdit *editor, const Utilities::LRCLines &lines,
+                                                        const qsizetype line, const bool active, const qreal emphasis,
+                                                        const QColor &active_color) {
 
-  if (line < 0 || line >= synced_lyrics_lines_.size()) return;
+  if (line < 0 || line >= lines.size()) return std::nullopt;
 
-  // The active line is the last of the lines with the same timestamp, for example from a multiline SYLT entry, so mark all of them.
   qsizetype first_line = line;
-  while (first_line > 0 && synced_lyrics_lines_.at(first_line - 1).time == synced_lyrics_lines_.at(line).time) {
+  while (first_line > 0 && lines.at(first_line - 1).time == lines.at(line).time) {
     --first_line;
   }
 
-  const QTextBlock first_text_block = textedit_play_lyrics_->document()->findBlockByNumber(static_cast<int>(first_line));
-  const QTextBlock last_text_block = textedit_play_lyrics_->document()->findBlockByNumber(static_cast<int>(line));
-  if (!first_text_block.isValid() || !last_text_block.isValid()) return;
+  const QTextBlock first_block = editor->document()->findBlockByNumber(static_cast<int>(first_line));
+  const QTextBlock last_block = editor->document()->findBlockByNumber(static_cast<int>(line));
+  if (!first_block.isValid() || !last_block.isValid()) return std::nullopt;
 
-  // Use a separate cursor, the formatting is changed without touching the text or the user's selection.
-  QTextCursor cursor(first_text_block);
-  cursor.setPosition(last_text_block.position() + last_text_block.length() - 1, QTextCursor::KeepAnchor);
-  QTextCharFormat char_format = active
-      ? QTextCharFormat()
-      : InactiveSyncedLyricsFormat(textedit_play_lyrics_->palette());
-  char_format.setFontWeight(active && synced_lyrics_bold_ ? QFont::Bold : QFont::Normal);
-  char_format.setFontItalic(active && synced_lyrics_italic_);
-  if (active) {
-    if (synced_lyrics_color_.isValid()) char_format.setForeground(synced_lyrics_color_);
+  QTextCursor cursor(first_block);
+  cursor.setPosition(last_block.position() + last_block.length() - 1, QTextCursor::KeepAnchor);
+  QTextCharFormat format;
+  // Do not apply active-only size, bold or italic: they can alter line wrapping.
 
-    // Scale the document's normal font, not the previously formatted line.
-    const QFont base_font = textedit_play_lyrics_->document()->defaultFont();
-    if (base_font.pointSizeF() > 0) {
-      char_format.setFontPointSize(base_font.pointSizeF() * kSyncedLyricsActiveFontScale);
-    }
-    else if (base_font.pixelSize() > 0) {
-      char_format.setProperty(QTextFormat::FontPixelSize, qRound(base_font.pixelSize() * kSyncedLyricsActiveFontScale));
-    }
+  if (!active && emphasis <= 0.0) {
+    format.setForeground(InactiveSyncedLyricsFormat(editor).foreground());
   }
-  // Replace the format so inactive lines inherit the normal font size again.
-  cursor.setCharFormat(char_format);
+  else if (active && emphasis >= 1.0) {
+    if (active_color.isValid()) format.setForeground(active_color);
+  }
+  else {
+    const QColor dim = InactiveSyncedLyricsFormat(editor).foreground().color().toRgb();
+    const QColor bright = (active_color.isValid() ? active_color : editor->palette().color(QPalette::Text)).toRgb();
+    const auto mix = [emphasis](const qreal a, const qreal b) { return a + (b - a) * emphasis; };
+    format.setForeground(QColor::fromRgbF(mix(dim.redF(), bright.redF()), mix(dim.greenF(), bright.greenF()),
+                                         mix(dim.blueF(), bright.blueF()), mix(dim.alphaF(), bright.alphaF())));
+  }
 
-  // Font styles can change the line wrapping.
-  textedit_play_lyrics_->updateGeometry();
+  cursor.setCharFormat(format);
+  return first_line;
+
+}
+
+void ContextView::SetSyncedLyricsLineFormat(const qsizetype line, const bool active) {
+
+  const auto first = ApplySyncedLyricsEmphasis(textedit_play_lyrics_, synced_lyrics_lines_, line, active,
+                                             active ? 1.0 : 0.0, synced_lyrics_color_);
+  if (!first) return;
+  const qsizetype first_line = *first;
+
+  if (active && DynamicLyricsOption(textedit_play_lyrics_, kDynamicAutoScrollKey, true).toBool()) {
+    // Defer scrolling until the current document geometry is available.
+    // Also handle asynchronous romanization, which can change block heights once.
+    const quint64 render_generation = lyrics_render_generation_;
+    QTimer::singleShot(0, this, [this, first_line, line, render_generation]() {
+      if (render_generation != lyrics_render_generation_ || line != synced_lyrics_line_ ||
+          !textedit_play_lyrics_->isVisible() ||
+          !DynamicLyricsOption(textedit_play_lyrics_, kDynamicAutoScrollKey, true).toBool()) return;
+
+      QScrollBar *scrollbar = scrollarea_->verticalScrollBar();
+      // Do not interrupt a scrollbar drag or a pending click/text selection.
+      if (scrollbar->isSliderDown() || lyrics_click_ || textedit_play_lyrics_->textCursor().hasSelection() ||
+          QApplication::mouseButtons() != Qt::NoButton || QApplication::activePopupWidget() || QApplication::activeModalWidget()) return;
+
+      const QTextDocument *document = textedit_play_lyrics_->document();
+      const QTextBlock first_block = document->findBlockByNumber(static_cast<int>(first_line));
+      const QTextBlock last_block = document->findBlockByNumber(static_cast<int>(line));
+      if (!first_block.isValid() || !last_block.isValid()) return;
+
+      const QAbstractTextDocumentLayout *document_layout = document->documentLayout();
+      const QRectF active_rect = document_layout->blockBoundingRect(first_block).united(document_layout->blockBoundingRect(last_block));
+      const int center_y = qRound(active_rect.center().y()) - textedit_play_lyrics_->verticalScrollBar()->value();
+      // The lyrics editor grows to fit its document; scroll the enclosing context view instead.
+      const QPoint center = textedit_play_lyrics_->viewport()->mapTo(scrollarea_->viewport(), QPoint(0, center_y));
+      const int target = std::clamp(scrollbar->value() + center.y() - scrollarea_->viewport()->height() / 2,
+                                    scrollbar->minimum(), scrollbar->maximum());
+
+      QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollbar);
+      if (!animation) return;
+      // A new timestamp or a changed romaji layout can retarget an ongoing animation.
+      if (animation->state() == QAbstractAnimation::Running && animation->endValue().toInt() == target) return;
+      animation->stop();
+      if (scrollbar->value() != target) {
+        animation->setStartValue(scrollbar->value());
+        animation->setEndValue(target);
+        animation->start();
+      }
+
+      UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
+    });
+  }
 
 }
 
@@ -1350,11 +1652,36 @@ void ContextView::UpdateSyncedLyricsLine(const qint64 position_msec) {
 
   const qsizetype line = SyncedLyricsLine(position_msec);
 
-  // Only change the formatting of the previous and new active line.
+  // Only animate the previous and new active timestamp groups.
   if (line != synced_lyrics_line_) {
-    SetSyncedLyricsLineFormat(synced_lyrics_line_, false);
+    FinishSyncedLyricsTransition(textedit_play_lyrics_);
+    const qsizetype previous = synced_lyrics_line_;
+    if (line < 0) StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+    SetSyncedLyricsLineFormat(previous, false);
     SetSyncedLyricsLineFormat(line, true);
     synced_lyrics_line_ = line;
+
+    QVariantAnimation *animation = SyncedLyricsTransition(textedit_play_lyrics_);
+    if (animation && textedit_play_lyrics_->isVisible() &&
+        DynamicLyricsOption(textedit_play_lyrics_, kDynamicAnimateKey, true).toBool() &&
+        !lyrics_click_ && !textedit_play_lyrics_->textCursor().hasSelection() &&
+        !scrollarea_->verticalScrollBar()->isSliderDown() &&
+        QApplication::mouseButtons() == Qt::NoButton && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
+      QObject::disconnect(animation, nullptr, this, nullptr);
+      const quint64 render_generation = lyrics_render_generation_;
+      const auto apply = [this, previous, line, render_generation](const qreal progress) {
+        if (render_generation != lyrics_render_generation_ || line != synced_lyrics_line_) return;
+        ApplySyncedLyricsEmphasis(textedit_play_lyrics_, synced_lyrics_lines_, previous, false, 1.0 - progress,
+                                  synced_lyrics_color_);
+        ApplySyncedLyricsEmphasis(textedit_play_lyrics_, synced_lyrics_lines_, line, true, progress,
+                                  synced_lyrics_color_);
+      };
+      QObject::connect(animation, &QVariantAnimation::valueChanged, this, [apply](const QVariant &value) {
+        apply(value.toDouble());
+      });
+      apply(0.0);
+      animation->start();
+    }
   }
 
   // Only while playing, the position does not change otherwise, Playing() and Seeked() update the active line when that changes.
