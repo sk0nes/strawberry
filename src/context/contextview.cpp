@@ -56,6 +56,7 @@
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QResizeEvent>
 #include <QShowEvent>
 #include <QHideEvent>
 #include <QTimer>
@@ -207,13 +208,6 @@ void StopSyncedLyricsTransition(QTextEdit *editor) {
   if (QVariantAnimation *animation = SyncedLyricsTransition(editor)) animation->stop();
 }
 
-QPropertyAnimation *SyncedLyricsScrollAnimation(QScrollBar *scrollbar) {
-  return scrollbar->findChild<QPropertyAnimation*>(u"synced-lyrics-scroll-animation"_s, Qt::FindDirectChildrenOnly);
-}
-
-void StopSyncedLyricsScroll(QScrollBar *scrollbar) {
-  if (QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollbar)) animation->stop();
-}
 }  // namespace
 
 ContextView::ContextView(QWidget *parent)
@@ -232,6 +226,8 @@ ContextView::ContextView(QWidget *parent)
       layout_container_(new QVBoxLayout()),
       widget_scrollarea_(new QWidget(this)),
       layout_scrollarea_(new QVBoxLayout()),
+      spacer_scrollarea_(new QSpacerItem(20, 20, QSizePolicy::Expanding, QSizePolicy::Expanding)),
+      lyrics_scroll_animation_(new QPropertyAnimation(this)),
       scrollarea_(new ContextBackground(this)),
       textedit_top_(new ResizableTextEdit(this)),
       widget_album_(new ContextAlbum(this)),
@@ -244,6 +240,7 @@ ContextView::ContextView(QWidget *parent)
       widget_play_data_(new QWidget(this)),
       layout_play_data_(new QGridLayout()),
       textedit_play_lyrics_(new ResizableTextEdit(this)),
+      label_lyrics_status_(new QLabel(this)),
       spacer_play_data_(new QSpacerItem(20, 20, QSizePolicy::Fixed, QSizePolicy::Fixed)),
       label_filetype_title_(new QLabel(this)),
       label_length_title_(new QLabel(this)),
@@ -280,21 +277,22 @@ ContextView::ContextView(QWidget *parent)
   scrollarea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   scrollarea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 
-  // Reuse one animation for the outer scrollbar rather than allocating one per line.
-  QScrollBar *lyrics_scrollbar = scrollarea_->verticalScrollBar();
-  QPropertyAnimation *lyrics_scroll_animation = new QPropertyAnimation(lyrics_scrollbar, "value", lyrics_scrollbar);
-  lyrics_scroll_animation->setObjectName(u"synced-lyrics-scroll-animation"_s);
-  lyrics_scroll_animation->setDuration(kSyncedLyricsScrollDurationMs);
-  lyrics_scroll_animation->setEasingCurve(QEasingCurve::OutCubic);
-  QObject::connect(lyrics_scrollbar, &QScrollBar::sliderPressed, lyrics_scroll_animation, &QPropertyAnimation::stop);
-  QObject::connect(lyrics_scrollbar, &QScrollBar::actionTriggered, lyrics_scroll_animation, &QPropertyAnimation::stop);
-  QObject::connect(lyrics_scrollbar, &QScrollBar::sliderPressed, this, [this]() {
+  // The sidebar scrolls as a whole. In expanded mode only the lyrics editor scrolls.
+  lyrics_scroll_animation_->setObjectName(u"synced-lyrics-scroll-animation"_s);
+  lyrics_scroll_animation_->setPropertyName("value");
+  lyrics_scroll_animation_->setTargetObject(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->setDuration(kSyncedLyricsScrollDurationMs);
+  lyrics_scroll_animation_->setEasingCurve(QEasingCurve::OutCubic);
+  const auto interrupt_scroll = [this]() {
+    lyrics_scroll_animation_->stop();
     FinishSyncedLyricsTransition(textedit_play_lyrics_);
-  });
-  QObject::connect(lyrics_scrollbar, &QScrollBar::actionTriggered, this, [this]() {
-    FinishSyncedLyricsTransition(textedit_play_lyrics_);
-  });
-  QObject::connect(lyrics_scroll_animation, &QPropertyAnimation::finished, this, [this]() {
+  };
+  for (QScrollBar *bar : {scrollarea_->verticalScrollBar(), textedit_play_lyrics_->verticalScrollBar()}) {
+    QObject::connect(bar, &QScrollBar::sliderPressed, this, interrupt_scroll);
+    QObject::connect(bar, &QScrollBar::actionTriggered, this, interrupt_scroll);
+    QObject::connect(bar, &QScrollBar::valueChanged, this, &ContextView::CancelLyricsClick);
+  }
+  QObject::connect(lyrics_scroll_animation_, &QPropertyAnimation::finished, this, [this]() {
     if (textedit_play_lyrics_->isVisible()) UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
   });
 
@@ -310,7 +308,7 @@ ContextView::ContextView(QWidget *parent)
   layout_scrollarea_->addWidget(textedit_top_);
   layout_scrollarea_->addWidget(widget_album_);
   layout_scrollarea_->addWidget(widget_stacked_);
-  layout_scrollarea_->addSpacerItem(new QSpacerItem(20, 20, QSizePolicy::Expanding, QSizePolicy::Expanding));
+  layout_scrollarea_->addSpacerItem(spacer_scrollarea_);
 
   widget_stacked_->setContentsMargins(0, 0, 0, 0);
   widget_stacked_->addWidget(widget_stop_);
@@ -388,18 +386,19 @@ ContextView::ContextView(QWidget *parent)
 
   QObject::connect(textedit_play_lyrics_, &QTextEdit::selectionChanged, this, [this]() {
     if (textedit_play_lyrics_->textCursor().hasSelection()) {
-      StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+      lyrics_scroll_animation_->stop();
       CancelLyricsClick();
     }
   });
-  QObject::connect(scrollarea_->verticalScrollBar(), &QScrollBar::valueChanged, this, &ContextView::CancelLyricsClick);
-  QObject::connect(textedit_play_lyrics_->verticalScrollBar(), &QScrollBar::valueChanged, this, &ContextView::CancelLyricsClick);
   QObject::connect(textedit_play_lyrics_->horizontalScrollBar(), &QScrollBar::valueChanged, this, &ContextView::CancelLyricsClick);
 
   layout_play_->setContentsMargins(0, 0, 0, 0);
   layout_play_->addWidget(widget_play_data_);
   layout_play_->addSpacerItem(spacer_play_data_);
   layout_play_->addWidget(textedit_play_lyrics_);
+  label_lyrics_status_->setObjectName(u"lyrics-status"_s);
+  label_lyrics_status_->hide();
+  layout_play_->addWidget(label_lyrics_status_);
   layout_play_->addSpacerItem(new QSpacerItem(20, 20, QSizePolicy::Expanding, QSizePolicy::Expanding));
 
   labels_play_ << label_filetype_title_
@@ -445,6 +444,137 @@ void ContextView::Init(CollectionView *collectionview, AlbumCoverChoiceControlle
 
 }
 
+void ContextView::SetExpandedLyrics(const bool expanded) {
+
+  if (expanded_lyrics_ == expanded) return;
+  expanded_lyrics_ = expanded;
+  CancelLyricsClick();
+
+  // Keep the existing document and any in-flight lookup or conversion.
+  SetExpandedLayout(expanded);
+  widget_album_->setVisible(expanded || !song_playing_.is_valid() || action_show_album_->isChecked());
+  label_stop_summary_->setVisible(!expanded);
+  UpdateTechnicalDataVisibility();
+
+  if (song_playing_.is_valid() && !action_show_lyrics_->isChecked()) {
+    // Hiding the editor leaves its document available for a pending romanization.
+    // A song or settings change invalidates it in SetLyricsText().
+    if (!expanded) {
+      timer_synced_lyrics_->stop();
+      textedit_play_lyrics_->hide();
+    }
+    else if (!textedit_play_lyrics_->document()->isEmpty() || !synced_lyrics_lines_.isEmpty()) {
+      textedit_play_lyrics_->show();
+      if (!synced_lyrics_lines_.isEmpty()) UpdateSyncedLyricsPosition();
+    }
+    else {
+      SetLyricsText();
+      SearchLyrics();
+    }
+  }
+  UpdateLyricsStatus();
+  // Recenter after reflow even if playback is paused on the same line.
+  ScrollToSyncedLyricsLine(synced_lyrics_line_);
+
+}
+
+QAbstractScrollArea *ContextView::LyricsScrollArea() const {
+
+  if (expanded_lyrics_) return textedit_play_lyrics_;
+  return scrollarea_;
+
+}
+
+void ContextView::SetExpandedLayout(const bool expanded) {
+
+  lyrics_scroll_animation_->stop();
+  lyrics_scroll_animation_->setTargetObject(LyricsScrollArea()->verticalScrollBar());
+  scrollarea_->setVerticalScrollBarPolicy(expanded ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+  textedit_top_->setWordWrapMode(expanded ? QTextOption::WrapAtWordBoundaryOrAnywhere : QTextOption::WordWrap);
+  textedit_top_->setVerticalScrollBarPolicy(expanded ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+  textedit_play_lyrics_->setVerticalScrollBarPolicy(expanded ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+  textedit_play_lyrics_->setSizePolicy(QSizePolicy::Preferred, expanded ? QSizePolicy::Ignored : QSizePolicy::Minimum);
+  layout_play_->setStretchFactor(textedit_play_lyrics_, expanded ? 1 : 0);
+  layout_scrollarea_->setStretchFactor(widget_stacked_, expanded ? 1 : 0);
+  UpdateFonts();
+
+  if (expanded) {
+    // Keep both columns inside the artwork background, moving only layout items.
+    layout_scrollarea_->removeWidget(widget_album_);
+    layout_scrollarea_->removeWidget(textedit_top_);
+    layout_metadata_ = new QBoxLayout(QBoxLayout::TopToBottom);
+    layout_metadata_->addWidget(widget_album_);
+    layout_metadata_->addWidget(textedit_top_, 1);
+    layout_metadata_->setSpacing(12);
+    layout_scrollarea_->insertLayout(0, layout_metadata_);
+    spacer_scrollarea_->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+    textedit_top_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    UpdateExpandedLayout();
+  }
+  else {
+    delete layout_metadata_;
+    layout_metadata_ = nullptr;
+    widget_album_->setMinimumSize(0, 0);
+    widget_album_->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    textedit_top_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    layout_scrollarea_->setDirection(QBoxLayout::TopToBottom);
+    layout_scrollarea_->setContentsMargins(15, 15, 15, 15);
+    layout_scrollarea_->setSpacing(-1);
+    layout_scrollarea_->insertWidget(0, textedit_top_);
+    layout_scrollarea_->insertWidget(1, widget_album_);
+    spacer_scrollarea_->changeSize(20, 20, QSizePolicy::Expanding, QSizePolicy::Expanding);
+    textedit_top_->verticalScrollBar()->setValue(0);
+    textedit_play_lyrics_->verticalScrollBar()->setValue(0);
+  }
+
+}
+
+void ContextView::UpdateExpandedLayout() {
+
+  // A compact header leaves more room for reading on narrow or short windows.
+  constexpr int kMaxLyricsWidth = 720;
+  const bool compact = width() < 680 || height() < 360;
+  const int padding = compact ? 12 : std::clamp(height() / 16, 20, 56);
+  const int gap = compact ? 12 : std::clamp(width() / 20, 32, 64);
+  const int cover = compact ? std::clamp(height() / 5, 64, 96) : std::min({width() / 3, height() - 2 * padding - 120, 344});
+  const int content_width = kMaxLyricsWidth + (compact ? 0 : cover + gap);
+  const int margin = std::max(padding, (width() - content_width) / 2);
+  layout_scrollarea_->setContentsMargins(margin, padding, margin, padding);
+  layout_scrollarea_->setSpacing(gap);
+  layout_scrollarea_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+  layout_metadata_->setDirection(compact ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+  widget_album_->setFixedSize(cover, cover);
+
+}
+
+void ContextView::resizeEvent(QResizeEvent *e) {
+
+  QWidget::resizeEvent(e);
+  if (expanded_lyrics_) {
+    UpdateExpandedLayout();
+    ScrollToSyncedLyricsLine(synced_lyrics_line_);
+  }
+
+}
+
+void ContextView::UpdateTechnicalDataVisibility() {
+
+  const bool visible = !expanded_lyrics_ && song_playing_.is_valid() && action_show_data_->isChecked();
+  widget_play_data_->setVisible(visible);
+  const int spacing = visible ? 20 : 0;
+  spacer_play_data_->changeSize(spacing, spacing, QSizePolicy::Fixed);
+  layout_play_->invalidate();
+
+}
+
+void ContextView::UpdateLyricsStatus() {
+
+  const bool missing = expanded_lyrics_ && song_playing_.is_valid() && textedit_play_lyrics_->isHidden();
+  label_lyrics_status_->setVisible(missing);
+  if (missing) label_lyrics_status_->setText(lyrics_id_ == -1 ? tr("No lyrics available.") : tr("Searching for lyrics..."));
+
+}
+
 void ContextView::showEvent(QShowEvent *e) {
 
   QWidget::showEvent(e);
@@ -459,7 +589,7 @@ void ContextView::showEvent(QShowEvent *e) {
 void ContextView::hideEvent(QHideEvent *e) {
 
   FinishSyncedLyricsTransition(textedit_play_lyrics_);
-  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->stop();
   timer_synced_lyrics_->stop();
 
   QWidget::hideEvent(e);
@@ -772,12 +902,10 @@ void ContextView::ReloadSettings() {
 
   // Finish old animations before applying new settings, including when paused.
   FinishSyncedLyricsTransition(textedit_play_lyrics_);
-  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->stop();
   dynamic_options.ApplyTo(textedit_play_lyrics_);
   scrollarea_->SetOptions(dynamic_options.background);
-  if (QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollarea_->verticalScrollBar())) {
-    animation->setDuration(dynamic_options.scroll_duration);
-  }
+  lyrics_scroll_animation_->setDuration(dynamic_options.scroll_duration);
   UpdateFonts();
 
   // Reformat the existing synchronized blocks in place. Do not replace lyrics,
@@ -835,7 +963,7 @@ void ContextView::Paused() {
 void ContextView::Stopped() {
 
   StopSyncedLyricsTransition(textedit_play_lyrics_);
-  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->stop();
   ++lyrics_render_generation_;
   CancelLyricsClick();
   DisableSeekToLine();
@@ -882,7 +1010,7 @@ void ContextView::SongChanged(const Song &song) {
     DisableSeekToLine();
     // A pending conversion belongs to the previous song, even if the lyrics match.
     StopSyncedLyricsTransition(textedit_play_lyrics_);
-    StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+    lyrics_scroll_animation_->stop();
     ++lyrics_render_generation_;
     synced_lyrics_shown_.clear();
     song_prev_ = song_playing_;
@@ -907,11 +1035,12 @@ void ContextView::SearchLyrics() {
   // Synchronized lyrics from the tags are only enough when they are valid LRC and shown, otherwise search for plain lyrics.
   // synced_lyrics_lines_ is only set by SetLyricsText() under those conditions.
   const bool have_lyrics = !lyrics_.isEmpty() || !synced_lyrics_lines_.isEmpty();
-  if (!have_lyrics && action_show_lyrics_->isChecked() && action_search_lyrics_->isChecked() && !song_playing_.artist().isEmpty() && !song_playing_.title().isEmpty() && !lyrics_tried_ && lyrics_id_ == -1) {
+  if (!have_lyrics && (expanded_lyrics_ || action_show_lyrics_->isChecked()) && action_search_lyrics_->isChecked() && !song_playing_.artist().isEmpty() && !song_playing_.title().isEmpty() && !lyrics_tried_ && lyrics_id_ == -1) {
     lyrics_fetcher_->Clear();
     lyrics_tried_ = true;
     lyrics_id_ = static_cast<qint64>(lyrics_fetcher_->Search(song_playing_.effective_albumartist(), song_playing_.artist(), song_playing_.album(), song_playing_.title(), song_playing_.length_nanosec() / kNsecPerSec));
   }
+  UpdateLyricsStatus();
 
 }
 
@@ -953,9 +1082,7 @@ void ContextView::UpdateNoSong() {
 
 void ContextView::NoSong() {
 
-  if (!widget_album_->isVisibleTo(this)) {
-    widget_album_->show();
-  }
+  widget_album_->show();
 
   textedit_top_->setFont(font_nosong_);
   textedit_top_->SetText(tr("No song playing"));
@@ -984,7 +1111,8 @@ void ContextView::UpdateFonts() {
     l->setFont(font_normal_);
   }
   QFont lyrics_font = font_normal_;
-  lyrics_font.setPointSize(DynamicLyricsOption(textedit_play_lyrics_, kDynamicFontSizeKey, kDynamicLyricsFontSize).toInt());
+  const int size = DynamicLyricsOption(textedit_play_lyrics_, kDynamicFontSizeKey, kDynamicLyricsFontSize).toInt();
+  lyrics_font.setPointSize(expanded_lyrics_ ? size + 3 : size);
   for (QTextEdit *e : std::as_const(textedit_play_)) {
     e->setFont(e == textedit_play_lyrics_ ? lyrics_font : font_normal_);
   }
@@ -1000,34 +1128,25 @@ void ContextView::SetSong() {
 
   label_stop_summary_->clear();
 
-  bool widget_album_changed = !song_prev_.is_valid();
-  if (action_show_album_->isChecked() && !widget_album_->isVisibleTo(this)) {
-    widget_album_->show();
-    widget_album_changed = true;
-  }
-  else if (!action_show_album_->isChecked() && widget_album_->isVisibleTo(this)) {
-    widget_album_->hide();
-    widget_album_changed = true;
-  }
+  const bool show_album = expanded_lyrics_ || action_show_album_->isChecked();
+  const bool widget_album_changed = !song_prev_.is_valid() || show_album != widget_album_->isVisibleTo(this);
+  widget_album_->setVisible(show_album);
   if (widget_album_changed) Q_EMIT AlbumEnabledChanged();
 
+  UpdateTechnicalDataVisibility();
   if (action_show_data_->isChecked()) {
-    widget_play_data_->show();
     SetDataLabel(label_filetype_title_, label_filetype_, song_playing_.TextForFiletype());
     SetDataLabel(label_length_title_, label_length_, song_playing_.length_nanosec() <= 0 ? QString() : Utilities::PrettyTimeNanosec(song_playing_.length_nanosec()));
     SetDataLabel(label_samplerate_title_, label_samplerate_, DataLabelText(song_playing_.samplerate(), u"Hz"_s));
     SetDataLabel(label_bitdepth_title_, label_bitdepth_, DataLabelText(song_playing_.bitdepth(), u"Bit"_s));
     SetDataLabel(label_bitrate_title_, label_bitrate_, DataLabelText(song_playing_.bitrate(), tr("kbps")));
-    spacer_play_data_->changeSize(20, 20, QSizePolicy::Fixed);
   }
   else {
-    widget_play_data_->hide();
     label_filetype_->clear();
     label_length_->clear();
     label_samplerate_->clear();
     label_bitdepth_->clear();
     label_bitrate_->clear();
-    spacer_play_data_->changeSize(0, 0, QSizePolicy::Fixed);
   }
 
   SetLyricsText();
@@ -1072,7 +1191,7 @@ void ContextView::UpdateSong(const Song &song) {
 void ContextView::ResetSong() {
 
   StopSyncedLyricsTransition(textedit_play_lyrics_);
-  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->stop();
   ++lyrics_render_generation_;
 
   for (QLabel *l : std::as_const(labels_play_data_)) {
@@ -1111,14 +1230,15 @@ void ContextView::UpdateLyrics(const quint64 id, const LyricsSearchResult &resul
   lyrics_id_ = -1;
 
   SetLyricsText();
+  UpdateLyricsStatus();
 
 }
 
 void ContextView::SetLyricsText() {
 
-  if (!action_show_lyrics_->isChecked()) {
+  if (!expanded_lyrics_ && !action_show_lyrics_->isChecked()) {
     StopSyncedLyricsTransition(textedit_play_lyrics_);
-    StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+    lyrics_scroll_animation_->stop();
     ++lyrics_render_generation_;
     DisableSeekToLine();
     synced_lyrics_lines_.clear();
@@ -1169,7 +1289,7 @@ void ContextView::SetLyricsText() {
   }
 
   StopSyncedLyricsTransition(textedit_play_lyrics_);
-  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->stop();
   const quint64 render_generation = ++lyrics_render_generation_;
 
   DisableSeekToLine();
@@ -1219,7 +1339,6 @@ void ContextView::SetLyricsText() {
         display_mode != lyrics_display_mode_ ||
         song_playing_ != song_snapshot ||
         !synced_lyrics_lines_.isEmpty() ||
-        textedit_play_lyrics_->isHidden() ||
         textedit_play_lyrics_->toPlainText() != displayed_text) {
       return;
     }
@@ -1264,7 +1383,7 @@ const std::optional<Utilities::LRCLines> &ContextView::ParseSyncedLyrics(ParsedS
 void ContextView::SetSyncedLyricsText(const QString &provider) {
 
   StopSyncedLyricsTransition(textedit_play_lyrics_);
-  StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+  lyrics_scroll_animation_->stop();
   const quint64 render_generation = ++lyrics_render_generation_;
 
   CancelLyricsClick();
@@ -1328,8 +1447,7 @@ void ContextView::SetSyncedLyricsText(const QString &provider) {
             display_mode != lyrics_display_mode_ ||
             song_playing_ != song_snapshot ||
             synced_lyrics_shown_ != lyrics_snapshot ||
-            synced_lyrics_lines_.size() != original_lines.size() ||
-            textedit_play_lyrics_->isHidden()) {
+            synced_lyrics_lines_.size() != original_lines.size()) {
           return;
         }
 
@@ -1498,7 +1616,7 @@ bool ContextView::eventFilter(QObject *watched, QEvent *event) {
   if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Wheel ||
       event->type() == QEvent::ContextMenu || event->type() == QEvent::Hide) {
     FinishSyncedLyricsTransition(textedit_play_lyrics_);
-    StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+    lyrics_scroll_animation_->stop();
   }
   // QTextEdit changes its viewport cursor during mouse handling; retain the lyric hover cursor.
   if (event->type() == QEvent::CursorChange) {
@@ -1574,22 +1692,27 @@ bool ContextView::eventFilter(QObject *watched, QEvent *event) {
 
 }
 
+static qsizetype FirstLineForTimestamp(const Utilities::LRCLines &lines, qsizetype line) {
+
+  while (line > 0 && lines.at(line - 1).time == lines.at(line).time) {
+    --line;
+  }
+  return line;
+
+}
+
 // Animate only the foreground color; all lyrics inherit the same font metrics.
 // This preserves block numbers, soft line breaks and stable wrapping.
-static std::optional<qsizetype> ApplySyncedLyricsEmphasis(QTextEdit *editor, const Utilities::LRCLines &lines,
-                                                        const qsizetype line, const bool active, const qreal emphasis,
-                                                        const QColor &active_color) {
+static void ApplySyncedLyricsEmphasis(QTextEdit *editor, const Utilities::LRCLines &lines,
+                                      const qsizetype line, const bool active, const qreal emphasis,
+                                      const QColor &active_color) {
 
-  if (line < 0 || line >= lines.size()) return std::nullopt;
+  if (line < 0 || line >= lines.size()) return;
 
-  qsizetype first_line = line;
-  while (first_line > 0 && lines.at(first_line - 1).time == lines.at(line).time) {
-    --first_line;
-  }
-
+  const qsizetype first_line = FirstLineForTimestamp(lines, line);
   const QTextBlock first_block = editor->document()->findBlockByNumber(static_cast<int>(first_line));
   const QTextBlock last_block = editor->document()->findBlockByNumber(static_cast<int>(line));
-  if (!first_block.isValid() || !last_block.isValid()) return std::nullopt;
+  if (!first_block.isValid() || !last_block.isValid()) return;
 
   QTextCursor cursor(first_block);
   cursor.setPosition(last_block.position() + last_block.length() - 1, QTextCursor::KeepAnchor);
@@ -1611,58 +1734,61 @@ static std::optional<qsizetype> ApplySyncedLyricsEmphasis(QTextEdit *editor, con
   }
 
   cursor.setCharFormat(format);
-  return first_line;
 
 }
 
 void ContextView::SetSyncedLyricsLineFormat(const qsizetype line, const bool active) {
 
-  const auto first = ApplySyncedLyricsEmphasis(textedit_play_lyrics_, synced_lyrics_lines_, line, active,
-                                             active ? 1.0 : 0.0, synced_lyrics_color_);
-  if (!first) return;
-  const qsizetype first_line = *first;
+  ApplySyncedLyricsEmphasis(textedit_play_lyrics_, synced_lyrics_lines_, line, active,
+                            active ? 1.0 : 0.0, synced_lyrics_color_);
+  if (active) ScrollToSyncedLyricsLine(line);
 
-  if (active && DynamicLyricsOption(textedit_play_lyrics_, kDynamicAutoScrollKey, true).toBool()) {
-    // Defer scrolling until the current document geometry is available.
-    // Also handle asynchronous romanization, which can change block heights once.
-    const quint64 render_generation = lyrics_render_generation_;
-    QTimer::singleShot(0, this, [this, first_line, line, render_generation]() {
-      if (render_generation != lyrics_render_generation_ || line != synced_lyrics_line_ ||
-          !textedit_play_lyrics_->isVisible() ||
-          !DynamicLyricsOption(textedit_play_lyrics_, kDynamicAutoScrollKey, true).toBool()) return;
+}
 
-      QScrollBar *scrollbar = scrollarea_->verticalScrollBar();
-      // Do not interrupt a scrollbar drag or a pending click/text selection.
-      if (scrollbar->isSliderDown() || lyrics_click_ || textedit_play_lyrics_->textCursor().hasSelection() ||
-          QApplication::mouseButtons() != Qt::NoButton || QApplication::activePopupWidget() || QApplication::activeModalWidget()) return;
+void ContextView::ScrollToSyncedLyricsLine(const qsizetype line) {
 
-      const QTextDocument *document = textedit_play_lyrics_->document();
-      const QTextBlock first_block = document->findBlockByNumber(static_cast<int>(first_line));
-      const QTextBlock last_block = document->findBlockByNumber(static_cast<int>(line));
-      if (!first_block.isValid() || !last_block.isValid()) return;
+  if (line < 0 || line >= synced_lyrics_lines_.size() ||
+      !DynamicLyricsOption(textedit_play_lyrics_, kDynamicAutoScrollKey, true).toBool()) return;
 
-      const QAbstractTextDocumentLayout *document_layout = document->documentLayout();
-      const QRectF active_rect = document_layout->blockBoundingRect(first_block).united(document_layout->blockBoundingRect(last_block));
-      const int center_y = qRound(active_rect.center().y()) - textedit_play_lyrics_->verticalScrollBar()->value();
-      // The lyrics editor grows to fit its document; scroll the enclosing context view instead.
-      const QPoint center = textedit_play_lyrics_->viewport()->mapTo(scrollarea_->viewport(), QPoint(0, center_y));
-      const int target = std::clamp(scrollbar->value() + center.y() - scrollarea_->viewport()->height() / 2,
-                                    scrollbar->minimum(), scrollbar->maximum());
+  const qsizetype first_line = FirstLineForTimestamp(synced_lyrics_lines_, line);
+  // Defer scrolling until the current document geometry is available.
+  // Also handle asynchronous romanization, which can change block heights once.
+  const quint64 render_generation = lyrics_render_generation_;
+  QTimer::singleShot(0, this, [this, first_line, line, render_generation]() {
+    if (render_generation != lyrics_render_generation_ || line != synced_lyrics_line_ ||
+        !textedit_play_lyrics_->isVisible() ||
+        !DynamicLyricsOption(textedit_play_lyrics_, kDynamicAutoScrollKey, true).toBool()) return;
 
-      QPropertyAnimation *animation = SyncedLyricsScrollAnimation(scrollbar);
-      if (!animation) return;
-      // A new timestamp or a changed romaji layout can retarget an ongoing animation.
-      if (animation->state() == QAbstractAnimation::Running && animation->endValue().toInt() == target) return;
-      animation->stop();
-      if (scrollbar->value() != target) {
-        animation->setStartValue(scrollbar->value());
-        animation->setEndValue(target);
-        animation->start();
-      }
+    QAbstractScrollArea *area = LyricsScrollArea();
+    QScrollBar *scrollbar = area->verticalScrollBar();
+    // Do not interrupt a scrollbar drag or a pending click/text selection.
+    if (scrollbar->isSliderDown() || lyrics_click_ || textedit_play_lyrics_->textCursor().hasSelection() ||
+        QApplication::mouseButtons() != Qt::NoButton || QApplication::activePopupWidget() || QApplication::activeModalWidget()) return;
 
-      UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
-    });
-  }
+    const QTextDocument *document = textedit_play_lyrics_->document();
+    const QTextBlock first_block = document->findBlockByNumber(static_cast<int>(first_line));
+    const QTextBlock last_block = document->findBlockByNumber(static_cast<int>(line));
+    if (!first_block.isValid() || !last_block.isValid()) return;
+
+    const QAbstractTextDocumentLayout *document_layout = document->documentLayout();
+    const QRectF active_rect = document_layout->blockBoundingRect(first_block).united(document_layout->blockBoundingRect(last_block));
+    const int center_y = qRound(active_rect.center().y()) - textedit_play_lyrics_->verticalScrollBar()->value();
+    const QPoint center = textedit_play_lyrics_->viewport()->mapTo(area->viewport(), QPoint(0, center_y));
+    const int target = std::clamp(scrollbar->value() + center.y() - area->viewport()->height() / 2,
+                                  scrollbar->minimum(), scrollbar->maximum());
+
+    QPropertyAnimation *animation = lyrics_scroll_animation_;
+    // A new timestamp or a changed romaji layout can retarget an ongoing animation.
+    if (animation->state() == QAbstractAnimation::Running && animation->endValue().toInt() == target) return;
+    animation->stop();
+    if (scrollbar->value() != target) {
+      animation->setStartValue(scrollbar->value());
+      animation->setEndValue(target);
+      animation->start();
+    }
+
+    UpdateLyricsCursor(textedit_play_lyrics_->viewport()->mapFromGlobal(QCursor::pos()));
+  });
 
 }
 
@@ -1690,7 +1816,7 @@ void ContextView::UpdateSyncedLyricsPosition() {
 void ContextView::UpdateSyncedLyricsLine(const qint64 position_msec) {
 
   // While hidden, nothing is updated, showEvent() updates the active line when the view is shown again.
-  if (synced_lyrics_lines_.isEmpty() || !isVisible()) return;
+  if (synced_lyrics_lines_.isEmpty() || !isVisible() || textedit_play_lyrics_->isHidden()) return;
 
   const qsizetype line = SyncedLyricsLine(position_msec);
 
@@ -1698,7 +1824,7 @@ void ContextView::UpdateSyncedLyricsLine(const qint64 position_msec) {
   if (line != synced_lyrics_line_) {
     FinishSyncedLyricsTransition(textedit_play_lyrics_);
     const qsizetype previous = synced_lyrics_line_;
-    if (line < 0) StopSyncedLyricsScroll(scrollarea_->verticalScrollBar());
+    if (line < 0) lyrics_scroll_animation_->stop();
     SetSyncedLyricsLineFormat(previous, false);
     SetSyncedLyricsLineFormat(line, true);
     synced_lyrics_line_ = line;
@@ -1707,7 +1833,7 @@ void ContextView::UpdateSyncedLyricsLine(const qint64 position_msec) {
     if (animation && textedit_play_lyrics_->isVisible() &&
         DynamicLyricsOption(textedit_play_lyrics_, kDynamicAnimateKey, true).toBool() &&
         !lyrics_click_ && !textedit_play_lyrics_->textCursor().hasSelection() &&
-        !scrollarea_->verticalScrollBar()->isSliderDown() &&
+        !LyricsScrollArea()->verticalScrollBar()->isSliderDown() &&
         QApplication::mouseButtons() == Qt::NoButton && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
       QObject::disconnect(animation, nullptr, this, nullptr);
       const quint64 render_generation = lyrics_render_generation_;

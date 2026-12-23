@@ -69,6 +69,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLayout>
+#include <QVBoxLayout>
 #include <QSize>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -587,6 +588,7 @@ MainWindow::MainWindow(Application *app,
   ui_->action_stop_collection_scan->setIcon(IconLoader::Load(u"dialog-error"_s));
   ui_->action_settings->setIcon(IconLoader::Load(u"configure"_s));
   ui_->action_console->setIcon(IconLoader::Load(u"keyboard"_s));
+  ui_->action_expanded_lyrics->setIcon(IconLoader::Load(u"view-media-lyrics"_s));
   ui_->action_toggle_show_sidebar->setIcon(IconLoader::Load(u"view-choose"_s));
   ui_->action_auto_complete_tags->setIcon(IconLoader::Load(u"musicbrainz"_s));
 
@@ -625,6 +627,7 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(ui_->action_auto_complete_tags, &QAction::triggered, this, &MainWindow::AutoCompleteTags);
 #endif
   QObject::connect(ui_->action_settings, &QAction::triggered, this, &MainWindow::OpenSettingsDialog);
+  QObject::connect(ui_->action_expanded_lyrics, &QAction::toggled, this, &MainWindow::SetExpandedLyrics);
   QObject::connect(ui_->action_toggle_show_sidebar, &QAction::triggered, this, &MainWindow::ToggleSidebar);
   QObject::connect(ui_->action_about_strawberry, &QAction::triggered, this, &MainWindow::ShowAboutDialog);
   QObject::connect(ui_->action_about_qt, &QAction::triggered, qApp, &QApplication::aboutQt);
@@ -1749,6 +1752,38 @@ void MainWindow::TabSwitched() {
 
 }
 
+void MainWindow::SetExpandedLyrics(const bool expanded) {
+
+  // Move only the existing view. The current sidebar tab and the playback controls stay in place.
+  ui_->action_toggle_show_sidebar->setEnabled(!expanded);
+  if (expanded) {
+    lyrics_splitter_state_ = ui_->splitter->saveState();
+    lyrics_previous_focus_ = focusWidget();
+    ui_->sidebar_layout->hide();
+    ui_->playlist->hide();
+    ui_->layout_right->insertWidget(0, context_view_, 1);
+    context_view_->SetExpandedLyrics(true);
+    context_view_->show();
+    context_view_->setFocus();
+  }
+  else {
+    // FancyTabWidget puts the view first, above the optional playing widget.
+    QWidget *page = ui_->tabs->widget(ui_->tabs->IndexOfTab(context_view_));
+    static_cast<QVBoxLayout*>(page->layout())->insertWidget(0, context_view_);
+    context_view_->SetExpandedLyrics(false);
+    context_view_->show();
+    ui_->playlist->show();
+    ui_->sidebar_layout->setVisible(ui_->action_toggle_show_sidebar->isChecked());
+    // The album cover preference may have changed while the sidebar was hidden.
+    TabSwitched();
+    ui_->splitter->restoreState(lyrics_splitter_state_);
+    lyrics_splitter_state_.clear();
+    if (lyrics_previous_focus_ && lyrics_previous_focus_->isVisible()) lyrics_previous_focus_->setFocus();
+    lyrics_previous_focus_.clear();
+  }
+
+}
+
 void MainWindow::ToggleSidebar(const bool checked) {
 
   ui_->sidebar_layout->setVisible(checked);
@@ -1780,7 +1815,7 @@ void MainWindow::SaveGeometry() {
   s.setValue(MainWindowSettings::kMinimized, isMinimized());
   s.setValue(MainWindowSettings::kHidden, isHidden());
   s.setValue(MainWindowSettings::kGeometry, saveGeometry());
-  s.setValue(MainWindowSettings::kSplitterState, ui_->splitter->saveState());
+  s.setValue(MainWindowSettings::kSplitterState, lyrics_splitter_state_.isEmpty() ? ui_->splitter->saveState() : lyrics_splitter_state_);
   s.endGroup();
 
 }
@@ -3583,7 +3618,11 @@ void MainWindow::ShowConsole() {
 
 void MainWindow::keyPressEvent(QKeyEvent *e) {
 
-  if (e->key() == Qt::Key_Space) {
+  if (e->key() == Qt::Key_Escape && ui_->action_expanded_lyrics->isChecked() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
+    ui_->action_expanded_lyrics->setChecked(false);
+    e->accept();
+  }
+  else if (e->key() == Qt::Key_Space) {
     app_->player()->PlayPause(0, Playlist::AutoScroll::Never);
     e->accept();
   }

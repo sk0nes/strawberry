@@ -258,6 +258,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
   void TabSwitched();
   void ToggleSidebar(const bool checked);
+  void SetExpandedLyrics(const bool expanded);
   void ToggleSearchCoverAuto(const bool checked);
   void SaveGeometry();
 
@@ -378,6 +379,8 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   GlobalShortcutsManager *globalshortcuts_manager_;
 
   ContextView *context_view_;
+  QByteArray lyrics_splitter_state_;
+  QPointer<QWidget> lyrics_previous_focus_;
   CollectionViewContainer *collection_view_;
   FileView *file_view_;
   DeviceViewContainer *device_view_;

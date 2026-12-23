@@ -41,6 +41,10 @@
 #include "utilities/lrcutils.h"
 #include "contextalbum.h"
 
+class QAbstractScrollArea;
+class QBoxLayout;
+class QPropertyAnimation;
+class QResizeEvent;
 class QMenu;
 class QLabel;
 class QStackedWidget;
@@ -71,11 +75,14 @@ class ContextView : public QWidget {
 
   void Init(CollectionView *collectionview, AlbumCoverChoiceController *album_cover_choice_controller, SharedPtr<Player> player, SharedPtr<LyricsProviders> lyrics_providers);
 
+  void SetExpandedLyrics(const bool expanded);
+
   ContextAlbum *album_widget() const { return widget_album_; }
   bool album_enabled() const { return action_show_album_->isChecked(); }
 
  protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
+  void resizeEvent(QResizeEvent *e) override;
   void showEvent(QShowEvent *e) override;
   void hideEvent(QHideEvent *e) override;
   void dragEnterEvent(QDragEnterEvent *e) override;
@@ -90,8 +97,13 @@ class ContextView : public QWidget {
   void SetSong();
   void UpdateSong(const Song &song);
   void ResetSong();
+  void SetExpandedLayout(const bool expanded);
+  void UpdateExpandedLayout();
+  QAbstractScrollArea *LyricsScrollArea() const;
+  void UpdateTechnicalDataVisibility();
   void SearchLyrics();
   void SetLyricsText();
+  void UpdateLyricsStatus();
   // Parsed synchronized lyrics, cached so they are only parsed again when they change.
   struct ParsedSyncedLyrics {
     QString synced_lyrics;
@@ -100,6 +112,7 @@ class ContextView : public QWidget {
   static const std::optional<Utilities::LRCLines> &ParseSyncedLyrics(ParsedSyncedLyrics *parsed_synced_lyrics, const QString &synced_lyrics);
   void SetSyncedLyricsText(const QString &provider);
   void SetSyncedLyricsLineFormat(const qsizetype line, const bool active);
+  void ScrollToSyncedLyricsLine(const qsizetype line);
   qint64 SyncedLyricsPositionMsec() const;
   qsizetype SyncedLyricsLine(const qint64 position_msec) const;
   void UpdateSyncedLyricsLine(const qint64 position_msec);
@@ -166,6 +179,9 @@ class ContextView : public QWidget {
   QVBoxLayout *layout_container_;
   QWidget *widget_scrollarea_;
   QVBoxLayout *layout_scrollarea_;
+  QBoxLayout *layout_metadata_ = nullptr;
+  QSpacerItem *spacer_scrollarea_;
+  QPropertyAnimation *lyrics_scroll_animation_;
   ContextBackground *scrollarea_;
   ResizableTextEdit *textedit_top_;
   ContextAlbum *widget_album_;
@@ -178,6 +194,8 @@ class ContextView : public QWidget {
   QWidget *widget_play_data_;
   QGridLayout *layout_play_data_;
   ResizableTextEdit *textedit_play_lyrics_;
+  QLabel *label_lyrics_status_;
+  bool expanded_lyrics_ = false;
 
   QSpacerItem *spacer_play_data_;
 

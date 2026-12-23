@@ -526,6 +526,7 @@
     <addaction name="action_console"/>
     <addaction name="separator"/>
     <addaction name="action_toggle_show_sidebar"/>
+    <addaction name="action_expanded_lyrics"/>
    </widget>
    <addaction name="menu_music"/>
    <addaction name="menu_playlist"/>
@@ -862,6 +863,17 @@
   <action name="action_add_stream">
    <property name="text">
     <string>Add stream...</string>
+   </property>
+  </action>
+  <action name="action_expanded_lyrics">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Expanded Lyrics Mode</string>
+   </property>
+   <property name="shortcut">
+    <string notr="true">Ctrl+Shift+L</string>
    </property>
   </action>
   <action name="action_toggle_show_sidebar">
