@@ -223,6 +223,7 @@ class SongEditor : public QDialog {
 
   // Sets the value of the field for the song in the row, and updates the field when the song is selected.
   void SetFieldValue(const int row, const QString &id, const QString &value);
+  void ImportLyrics(LyricsTab *tab);
   // Shows the progress or the result of completing the lyrics automatically, in both lyrics tabs.
   void UpdateLyricsFetchStatus();
   void SetLyricsFetchStatus(const QString &text);

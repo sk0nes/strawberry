@@ -51,6 +51,16 @@
        </property>
       </spacer>
      </item>
+     <item>
+      <widget class="QPushButton" name="import_lyrics">
+       <property name="enabled">
+        <bool>false</bool>
+       </property>
+       <property name="text">
+        <string>Import lyrics...</string>
+       </property>
+      </widget>
+     </item>
     </layout>
    </item>
    <item>
@@ -145,6 +155,7 @@
  <tabstops>
   <tabstop>lyrics</tabstop>
   <tabstop>storage</tabstop>
+  <tabstop>import_lyrics</tabstop>
   <tabstop>search_type</tabstop>
   <tabstop>fetch</tabstop>
   <tabstop>search</tabstop>

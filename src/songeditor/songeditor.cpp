@@ -54,6 +54,8 @@
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QSaveFile>
 #include <QAbstractButton>
 #include <QtEvents>
@@ -65,6 +67,7 @@
 #include "core/settings.h"
 #include "utilities/fileutils.h"
 #include "utilities/lrcutils.h"
+#include "utilities/textencodingutils.h"
 #include "tagger/taggerclient.h"
 #include "widgets/busyindicator.h"
 #include "widgets/extendededitor.h"
@@ -164,6 +167,7 @@ void SongEditor::InitSongEditor(QListWidget *song_list, QTabWidget *tab_widget, 
       const QSignalBlocker signal_blocker(lyrics_tab->search_type());
       lyrics_tab->search_type()->setCurrentIndex(lyrics_tab->search_type()->findData(static_cast<int>(lyrics_search_type_)));
     }
+    QObject::connect(lyrics_tab->import_button(), &QPushButton::clicked, this, [this, lyrics_tab]() { ImportLyrics(lyrics_tab); });
     QObject::connect(lyrics_tab, &LyricsTab::FetchLyrics, this, &SongEditor::FetchLyrics);
     QObject::connect(lyrics_tab, &LyricsTab::SearchLyrics, this, &SongEditor::SearchLyrics);
     QObject::connect(lyrics_tab, &LyricsTab::SearchTypeChanged, this, &SongEditor::SetLyricsSearchType);
@@ -366,7 +370,11 @@ void SongEditor::SelectionChanged() {
   // Fetching lyrics continues, the lyrics are set for the songs they were fetched for, not for the selected songs.
 
   const QModelIndexList indexes = SelectedIndexes();
-  if (indexes.isEmpty()) return;
+  if (indexes.isEmpty()) {
+    lyrics_tab_->import_button()->setEnabled(false);
+    synced_lyrics_tab_->import_button()->setEnabled(false);
+    return;
+  }
 
   // Set the editable fields
   UpdateUI(indexes);
@@ -388,6 +396,7 @@ void SongEditor::SelectionChanged() {
     const bool enabled = lyrics_tab->synced() ? synced_lyrics_enabled : lyrics_enabled;
     lyrics_tab->lyrics()->setEnabled(enabled);
     lyrics_tab->storage()->setEnabled(enabled && indexes.count() == 1);
+    lyrics_tab->import_button()->setEnabled(enabled && indexes.count() == 1);
     if (indexes.count() == 1) {
       UpdateStorageComboBox(lyrics_tab->storage(), data_.at(indexes.first().row()), lyrics_tab->synced());
     }
@@ -1020,6 +1029,88 @@ void SongEditor::CancelFetchLyricsForSong(const int row, const bool synced) {
     }
     UpdateLyricsFetchStatus();
   }
+
+}
+
+void SongEditor::ImportLyrics(LyricsTab *tab) {
+
+  const QModelIndexList indexes = SelectedIndexes();
+  if (indexes.count() != 1) return;
+
+  const int row = indexes.first().row();
+  const bool synced = tab->synced();
+  if (row >= data_.count() || !LyricsStorageAvailable(data_.at(row).current_, synced)) return;
+
+  // The selection or the songs can change while either dialog is open.
+  const quint64 generation = songs_generation_;
+  const auto same_song = [this, generation, indexes]() {
+    return generation == songs_generation_ && indexes == SelectedIndexes();
+  };
+
+  const QString path = data_.at(row).current_.url().toLocalFile();
+  const QString filter = synced ? tr("LRC files (*.lrc)") : tr("Text files (*.txt)");
+  const QString filename = QFileDialog::getOpenFileName(this, tr("Import lyrics"), path.isEmpty() ? QString() : QFileInfo(path).absolutePath(), filter);
+  if (filename.isEmpty() || !same_song()) return;
+
+  const QString title = tr("Could not import lyrics");
+  const QFileInfo info(filename);
+  if (info.suffix().compare(synced ? "lrc"_L1 : "txt"_L1, Qt::CaseInsensitive) != 0) {
+    QMessageBox::warning(this, title, synced ? tr("Select an LRC file (.lrc).") : tr("Select a text file (.txt)."));
+    return;
+  }
+
+  QFile file(filename);
+  if (!info.isFile() || !file.open(QIODevice::ReadOnly)) {
+    QMessageBox::warning(this, title, tr("Could not open %1 for reading.").arg(filename));
+    return;
+  }
+
+  // Use the same limit as the collection watcher, even if the file grows during the read.
+  constexpr qint64 kMaxLyricsFileSize = 1024 * 1024;
+  const QByteArray bytes = file.read(kMaxLyricsFileSize + 1);
+  if (file.error() != QFile::NoError) {
+    QMessageBox::warning(this, title, tr("Could not read %1.").arg(filename));
+    return;
+  }
+  file.close();
+  if (bytes.size() > kMaxLyricsFileSize) {
+    QMessageBox::warning(this, title, tr("The lyrics file is larger than 1 MiB."));
+    return;
+  }
+
+  QString lyrics = Utilities::TextFromData(bytes);
+  lyrics.replace(u"\r\n"_s, u"\n"_s).replace(u'\r', u'\n');
+  if (lyrics.trimmed().isEmpty()) {
+    QMessageBox::warning(this, title, tr("The lyrics file is empty."));
+    return;
+  }
+  const auto invalid_character = [](const QChar c) {
+    return c == QChar::ReplacementCharacter || (c.category() == QChar::Other_Control && c != u'\n' && c != u'\t');
+  };
+  if (std::any_of(lyrics.cbegin(), lyrics.cend(), invalid_character)) {
+    QMessageBox::warning(this, title, tr("The file contains invalid text."));
+    return;
+  }
+  // LRC files are saved as UTF-8, which can be larger than the source encoding.
+  if (synced && lyrics.toUtf8().size() > kMaxLyricsFileSize) {
+    QMessageBox::warning(this, title, tr("The synchronized lyrics exceed 1 MiB when encoded as UTF-8."));
+    return;
+  }
+  if (synced && !Utilities::ParseLRC(lyrics).has_value()) {
+    QMessageBox::warning(this, title, tr("Invalid LRC file. Lyric lines must start with a timestamp, for example [01:23.45]."));
+    return;
+  }
+
+  // A fetch may have filled the field while the file dialog was open.
+  const QString field_id = tab->field_id();
+  const QString current = data_.at(row).current_value(field_id).toString();
+  if (!current.isEmpty() && current != lyrics) {
+    const QString question = synced ? tr("Replace the existing synchronized lyrics?") : tr("Replace the existing lyrics?");
+    if (QMessageBox::question(this, tr("Import lyrics"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes || !same_song()) return;
+  }
+
+  CancelFetchLyricsForSong(row, synced);
+  SetFieldValue(row, field_id, lyrics);
 
 }
 

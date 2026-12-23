@@ -19,6 +19,7 @@
 
 #include "config.h"
 
+#include <functional>
 #include <memory>
 
 #include "gtest_include.h"
@@ -29,6 +30,7 @@
 #include <QThreadPool>
 #include <QTabWidget>
 #include <QLabel>
+#include <QAbstractButton>
 #include <QPushButton>
 #include <QComboBox>
 #include <QListWidget>
@@ -36,6 +38,9 @@
 #include <QTemporaryDir>
 #include <QStandardPaths>
 #include <QFile>
+#include <QApplication>
+#include <QFileDialog>
+#include <QMessageBox>
 #include <QFileInfo>
 #include <QUrl>
 #include <QString>
@@ -57,6 +62,7 @@
 #include "utilities/imageutils.h"
 #include "tagger/taggerclient.h"
 #include "tagger/savetagcoverdata.h"
+#include "lyrics/lyricsfetcher.h"
 #include "lyrics/lyricsprovider.h"
 #include "lyrics/lyricsproviders.h"
 #include "lyrics/lyricssearchrequest.h"
@@ -94,13 +100,18 @@ class FakeLyricsProvider : public LyricsProvider {
  public:
   explicit FakeLyricsProvider(QObject *parent = nullptr) : LyricsProvider(u"Fake"_s, true, false, true, nullptr, parent) {}
 
+  bool defer_ = false;
+  std::function<void()> pending_;
+
  protected:
   void StartSearch(const int id, const LyricsSearchRequest &request) override {
     LyricsSearchResult result(u"Found lyrics"_s);
     result.synced_lyrics = u"[00:01.00]Found synced lyrics"_s;
     result.artist = request.artist;
     result.title = request.title;
-    QTimer::singleShot(0, this, [this, id, result]() { Q_EMIT SearchFinished(id, LyricsSearchResults() << result); });
+    const auto finish = [this, id, result]() { Q_EMIT SearchFinished(id, LyricsSearchResults() << result); };
+    if (defer_) pending_ = finish;
+    else QTimer::singleShot(0, this, finish);
   }
 };
 
@@ -132,6 +143,31 @@ class SongEditorTest : public ::testing::Test {
     Song song(Song::Source::LocalFile);
     if (!tagger_client_->ReadFileBlocking(filename, &song).success()) return Song();
     return song;
+  }
+
+  // Drive the modal file picker and any subsequent warning or replacement question.
+  static QMessageBox::Icon ImportLyrics(LyricsTab *tab, const QString &filename, const QMessageBox::StandardButton answer = QMessageBox::No) {
+    const bool non_native = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restore = qScopeGuard([non_native]() { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, non_native); });
+    QMessageBox::Icon message = QMessageBox::NoIcon;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &timer, [&]() {
+      QWidget *modal = QApplication::activeModalWidget();
+      if (QFileDialog *dialog = qobject_cast<QFileDialog*>(modal)) {
+        // QFileDialog ignores selectFile while its filename editor has focus.
+        dialog->setFocus();
+        dialog->selectFile(filename);
+        static_cast<QDialog*>(dialog)->done(QDialog::Accepted);
+      }
+      else if (QMessageBox *box = qobject_cast<QMessageBox*>(modal)) {
+        message = box->icon();
+        box->button(message == QMessageBox::Question ? answer : QMessageBox::Ok)->click();
+      }
+    });
+    timer.start(10);
+    tab->import_button()->click();
+    return message;
   }
 
   // Drops the image on the cover of the tag editor with only the image, not the image data, like an image dropped from a browser.
@@ -214,6 +250,194 @@ TEST_F(SongEditorTest, SavesOnlyLyricsToTags) {
   EXPECT_EQ(u"New lyrics"_s, saved_song.lyrics());
   EXPECT_EQ(title, saved_song.title());
   EXPECT_EQ(artist, saved_song.artist());
+
+}
+
+TEST_F(SongEditorTest, ImportLyricsConfirmsReplacementAndDefersTagWrite) {
+
+  QTemporaryDir temp_dir;
+  const Song song = CreateSong(temp_dir);
+  ASSERT_TRUE(song.IsEditable());
+  QFile file(temp_dir.filePath(u"lyrics.txt"_s));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_GT(file.write(u"\ufeff日本語\r\nSecond line"_s.toUtf8()), 0);
+  file.close();
+
+  LyricsEditor editor(tagger_client_, collection_backend_, lyrics_providers_);
+  ASSERT_TRUE(editor.SetSongs(SongList() << song));
+  ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 1; }));
+  const QList<LyricsTab*> tabs = editor.findChildren<LyricsTab*>();
+  ASSERT_EQ(2, tabs.count());
+  LyricsTab *tab = tabs.first()->synced() ? tabs.last() : tabs.first();
+  ASSERT_TRUE(tab->import_button()->isEnabled());
+  tab->lyrics()->setPlainText(u"Unsaved lyrics"_s);
+  EXPECT_EQ(QMessageBox::Question, ImportLyrics(tab, file.fileName(), QMessageBox::No));
+  EXPECT_EQ(u"Unsaved lyrics"_s, editor.songs().first().lyrics());
+  EXPECT_EQ(QMessageBox::Question, ImportLyrics(tab, file.fileName(), QMessageBox::Yes));
+  const QString expected = u"日本語\nSecond line"_s;
+  EXPECT_EQ(expected, tab->lyrics()->toPlainText());
+  EXPECT_EQ(expected, editor.songs().first().lyrics());
+  EXPECT_EQ(Song::StorageType::Tag, editor.songs().first().lyrics_storage_type());
+
+  Song saved(Song::Source::LocalFile);
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(song.url().toLocalFile(), &saved).success());
+  EXPECT_EQ(song.lyrics(), saved.lyrics());
+  QSignalSpy accepted(&editor, &QDialog::accepted);
+  editor.accept();
+  ASSERT_TRUE(WaitFor([&accepted]() { return !accepted.isEmpty(); }));
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(song.url().toLocalFile(), &saved).success());
+  EXPECT_EQ(expected, saved.lyrics());
+
+}
+
+TEST_F(SongEditorTest, ImportSyncedLyricsKeepsStorageAndSelection) {
+
+  QTemporaryDir temp_dir;
+  Song song = CreateSong(temp_dir);
+  ASSERT_TRUE(song.IsEditable());
+  song.set_source(Song::Source::Collection);
+  song.set_directory_id(1);
+  collection_backend_->AddDirectory(temp_dir.path());
+  collection_backend_->AddOrUpdateSongs(SongList() << song);
+  SongList songs = collection_backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.count());
+  songs << CreateSong(temp_dir, u"other.mp3"_s);
+  LyricsEditor editor(tagger_client_, collection_backend_, lyrics_providers_);
+  ASSERT_TRUE(editor.SetSongs(songs));
+  ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 2; }));
+  QListWidget *list = editor.findChild<QListWidget*>(u"song_list"_s);
+  ASSERT_NE(nullptr, list);
+  const QList<LyricsTab*> tabs = editor.findChildren<LyricsTab*>();
+  ASSERT_EQ(2, tabs.count());
+  EXPECT_FALSE(tabs.first()->import_button()->isEnabled());
+  EXPECT_FALSE(tabs.last()->import_button()->isEnabled());
+  list->clearSelection();
+  EXPECT_FALSE(tabs.first()->import_button()->isEnabled());
+  EXPECT_FALSE(tabs.last()->import_button()->isEnabled());
+  list->setCurrentRow(0, QItemSelectionModel::ClearAndSelect);
+  LyricsTab *tab = tabs.first()->synced() ? tabs.first() : tabs.last();
+  ASSERT_TRUE(tab->import_button()->isEnabled());
+  tab->lyrics()->clear();
+  tab->storage()->setCurrentIndex(tab->storage()->findData(static_cast<int>(Song::StorageType::File)));
+  LyricsTab *plain_tab = tabs.first()->synced() ? tabs.last() : tabs.first();
+  plain_tab->storage()->setCurrentIndex(plain_tab->storage()->findData(static_cast<int>(Song::StorageType::Database)));
+  plain_tab->lyrics()->clear();
+  QFile text_file(temp_dir.filePath(u"import.txt"_s));
+  ASSERT_TRUE(text_file.open(QIODevice::WriteOnly));
+  ASSERT_GT(text_file.write("Plain lyrics"), 0);
+  text_file.close();
+  EXPECT_EQ(QMessageBox::NoIcon, ImportLyrics(plain_tab, text_file.fileName()));
+  EXPECT_EQ(Song::StorageType::Database, editor.songs().first().lyrics_storage_type());
+  const QString other = editor.songs().last().synced_lyrics();
+  const QString lrc = u"[ar:Artist]\n[00:01.00][00:02.00]Chorus"_s;
+  QFile file(temp_dir.filePath(u"import.lrc"_s));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_GT(file.write(lrc.toUtf8()), 0);
+  file.close();
+  EXPECT_EQ(QMessageBox::NoIcon, ImportLyrics(tab, file.fileName()));
+  EXPECT_EQ(lrc, editor.songs().first().synced_lyrics());
+  EXPECT_EQ(u"Plain lyrics"_s, editor.songs().first().lyrics());
+  EXPECT_EQ(other, editor.songs().last().synced_lyrics());
+  EXPECT_EQ(Song::StorageType::File, editor.songs().first().synced_lyrics_storage_type());
+  QFile sidecar(temp_dir.filePath(u"song.lrc"_s));
+  EXPECT_FALSE(sidecar.exists());
+  EXPECT_EQ(songs.first().lyrics(), collection_backend_->GetAllSongs().first().lyrics());
+  QSignalSpy changed(&*collection_backend_, &CollectionBackend::SongsChanged);
+  QSignalSpy accepted(&editor, &QDialog::accepted);
+  editor.accept();
+  ASSERT_TRUE(WaitFor([&accepted]() { return !accepted.isEmpty(); }));
+  ASSERT_TRUE(WaitFor([&changed]() { return !changed.isEmpty(); }));
+  EXPECT_EQ(u"Plain lyrics"_s, collection_backend_->GetAllSongs().first().lyrics());
+  ASSERT_TRUE(sidecar.open(QIODevice::ReadOnly));
+  EXPECT_EQ(lrc.toUtf8(), sidecar.readAll());
+
+}
+
+TEST_F(SongEditorTest, ImportCancelsPendingLyricsFetch) {
+
+  qRegisterMetaType<LyricsSearchRequest>("LyricsSearchRequest");
+  qRegisterMetaType<LyricsSearchResult>("LyricsSearchResult");
+  qRegisterMetaType<LyricsSearchResults>("LyricsSearchResults");
+  FakeLyricsProvider *provider = new FakeLyricsProvider(&*lyrics_providers_);
+  provider->defer_ = true;
+  lyrics_providers_->AddProvider(provider);
+  QTemporaryDir temp_dir;
+  LyricsEditor editor(tagger_client_, collection_backend_, lyrics_providers_);
+  ASSERT_TRUE(editor.SetSongs(SongList() << CreateSong(temp_dir)));
+  ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 1; }));
+  const QList<LyricsTab*> tabs = editor.findChildren<LyricsTab*>();
+  ASSERT_EQ(2, tabs.count());
+  LyricsTab *tab = tabs.first()->synced() ? tabs.last() : tabs.first();
+  tab->lyrics()->clear();
+  tab->search_type()->setCurrentIndex(tab->search_type()->findData(static_cast<int>(LyricsSearchType::Lyrics)));
+  tab->fetch_button()->click();
+  ASSERT_TRUE(WaitFor([provider]() { return static_cast<bool>(provider->pending_); }));
+
+  QFile file(temp_dir.filePath(u"local.txt"_s));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_GT(file.write("Imported"), 0);
+  file.close();
+  EXPECT_EQ(QMessageBox::NoIcon, ImportLyrics(tab, file.fileName()));
+  EXPECT_EQ(u"Imported"_s, editor.songs().first().lyrics());
+  EXPECT_TRUE(tab->status()->text().isEmpty());
+
+  // Even clearing the imported lyrics must not let the outstanding request fill the field.
+  tab->lyrics()->clear();
+  LyricsFetcher *fetcher = editor.findChild<LyricsFetcher*>(QString(), Qt::FindDirectChildrenOnly);
+  ASSERT_NE(nullptr, fetcher);
+  QSignalSpy fetched(fetcher, &LyricsFetcher::LyricsFetched);
+  provider->pending_();
+  ASSERT_TRUE(WaitFor([&fetched]() { return !fetched.isEmpty(); }));
+  EXPECT_TRUE(editor.songs().first().lyrics().isEmpty());
+
+}
+
+TEST_F(SongEditorTest, ImportRejectsInvalidLyricsWithoutReplacingEdits) {
+
+  QTemporaryDir temp_dir;
+  LyricsEditor editor(tagger_client_, collection_backend_, lyrics_providers_);
+  ASSERT_TRUE(editor.SetSongs(SongList() << CreateSong(temp_dir)));
+  ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 1; }));
+  const QList<LyricsTab*> tabs = editor.findChildren<LyricsTab*>();
+  ASSERT_EQ(2, tabs.count());
+  LyricsTab *tab = tabs.first()->synced() ? tabs.first() : tabs.last();
+  LyricsTab *plain_tab = tabs.first()->synced() ? tabs.last() : tabs.first();
+  plain_tab->lyrics()->setPlainText(u"Plain lyrics"_s);
+  QFile binary(temp_dir.filePath(u"binary.txt"_s));
+  ASSERT_TRUE(binary.open(QIODevice::WriteOnly));
+  ASSERT_GT(binary.write("Text\x01"), 0);
+  binary.close();
+  EXPECT_EQ(QMessageBox::Warning, ImportLyrics(plain_tab, binary.fileName()));
+  EXPECT_EQ(u"Plain lyrics"_s, editor.songs().first().lyrics());
+  QFile wrong_extension(temp_dir.filePath(u"timed.txt"_s));
+  ASSERT_TRUE(wrong_extension.open(QIODevice::WriteOnly));
+  ASSERT_GT(wrong_extension.write("[00:01]Valid lyrics"), 0);
+  wrong_extension.close();
+  EXPECT_EQ(QMessageBox::Warning, ImportLyrics(tab, wrong_extension.fileName()));
+
+  const QString original = u"[00:01]Existing"_s;
+  tab->lyrics()->setPlainText(original);
+  QFile file(temp_dir.filePath(u"invalid.lrc"_s));
+  // The file may have disappeared by the time the picker returns.
+  EXPECT_EQ(QMessageBox::Warning, ImportLyrics(tab, file.fileName()));
+  EXPECT_EQ(original, editor.songs().first().synced_lyrics());
+  // This UTF-16LE file fits on disk, but a UTF-8 LRC sidecar would exceed 1 MiB.
+  const QByteArray utf16 = QByteArray::fromHex("fffe5b00300030003a00300031005d00") + QByteArray::fromHex("4230").repeated(350000);
+  const QList<QByteArray> invalid_files = {
+    utf16,
+    QByteArray(),
+    QByteArray(" \r\n"),
+    QByteArray("[00:70]Invalid"),
+    QByteArray("[00:01]Text\x01"),
+    QByteArray("[00:01]") + QByteArray(1024 * 1024, 'a')
+  };
+  for (const QByteArray &data : invalid_files) {
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(data.size(), file.write(data));
+    file.close();
+    EXPECT_EQ(QMessageBox::Warning, ImportLyrics(tab, file.fileName()));
+    EXPECT_EQ(original, editor.songs().first().synced_lyrics());
+  }
 
 }
 

@@ -83,6 +83,7 @@ QString LyricsTab::field_id() const {
 TextEdit *LyricsTab::lyrics() const { return ui_->lyrics; }
 QLabel *LyricsTab::label() const { return ui_->label_lyrics; }
 QComboBox *LyricsTab::storage() const { return ui_->storage; }
+QPushButton *LyricsTab::import_button() const { return ui_->import_lyrics; }
 QComboBox *LyricsTab::search_type() const { return ui_->search_type; }
 QPushButton *LyricsTab::fetch_button() const { return ui_->fetch; }
 QPushButton *LyricsTab::search_button() const { return ui_->search; }

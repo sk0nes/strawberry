@@ -48,6 +48,7 @@ class LyricsTab : public QWidget {
   TextEdit *lyrics() const;
   QLabel *label() const;
   QComboBox *storage() const;
+  QPushButton *import_button() const;
   // What to search for, it's the same in the lyrics and synchronized lyrics tabs.
   QComboBox *search_type() const;
   QPushButton *fetch_button() const;
