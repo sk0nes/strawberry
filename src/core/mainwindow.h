@@ -67,6 +67,7 @@ class AboutDialog;
 class Appearance;
 class Console;
 class AlbumCoverManager;
+class LyricsManager;
 class Application;
 class ContextView;
 class CollectionViewContainer;
@@ -388,6 +389,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   QueueView *queue_view_;
 
   Lazy<SettingsDialog> settings_dialog_;
+  Lazy<LyricsManager> lyrics_manager_;
   Lazy<AlbumCoverManager> cover_manager_;
   SharedPtr<Equalizer> equalizer_;
   Lazy<OrganizeDialog> organize_dialog_;

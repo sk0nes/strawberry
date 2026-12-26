@@ -515,6 +515,7 @@
      <string>&amp;Tools</string>
     </property>
     <addaction name="action_cover_manager"/>
+    <addaction name="action_lyrics_manager"/>
     <addaction name="action_equalizer"/>
     <addaction name="action_transcoder"/>
     <addaction name="separator"/>
@@ -682,6 +683,11 @@
   <action name="action_open_cd">
    <property name="text">
     <string>Open audio &amp;CD...</string>
+   </property>
+  </action>
+  <action name="action_lyrics_manager">
+   <property name="text">
+    <string>&amp;Lyrics Manager</string>
    </property>
   </action>
   <action name="action_cover_manager">

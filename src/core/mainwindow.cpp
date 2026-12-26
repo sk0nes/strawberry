@@ -158,6 +158,7 @@
 #  include "globalshortcuts/globalshortcutsmanager.h"
 #endif
 #include "covermanager/albumcovermanager.h"
+#include "lyricsmanager/lyricsmanager.h"
 #include "covermanager/albumcoverchoicecontroller.h"
 #include "covermanager/albumcoverloaderresult.h"
 #include "covermanager/currentalbumcoverloader.h"
@@ -368,6 +369,23 @@ MainWindow::MainWindow(Application *app,
       playlist_list_(new PlaylistListContainer(this)),
       queue_view_(new QueueView(this)),
       settings_dialog_(std::bind(&MainWindow::CreateSettingsDialog, this)),
+      lyrics_manager_([this, app]() {
+        auto *manager = new LyricsManager(app->collection_backend(), this);
+        QObject::connect(manager, &LyricsManager::EditLyrics, this, [this](const Song &song) {
+          if (lyrics_editor_ && lyrics_editor_->isVisible()) {
+            lyrics_editor_->raise();
+            lyrics_editor_->activateWindow();
+            return;
+          }
+          // Use the revalidated collection row even if the playing playlist
+          // has a different item for the same URL. Backend signals refresh it.
+          if (lyrics_editor_->SetSongs({song})) lyrics_editor_playlist_.clear();
+          else lyrics_editor_pending_playlist_.clear();
+          lyrics_editor_->show();
+          lyrics_editor_->raise();
+        });
+        return manager;
+      }),
       cover_manager_([this, app]() {
         AlbumCoverManager *cover_manager = new AlbumCoverManager(app->network(), app->collection_backend(), app->tagger_client(), app->albumcover_loader(), app->current_albumcover_loader(), app->cover_providers(), app->streaming_services(), this);
         cover_manager->Init();
@@ -577,6 +595,12 @@ MainWindow::MainWindow(Application *app,
 
   // Configure
 
+  ui_->action_lyrics_manager->setIcon(IconLoader::Load(u"view-media-lyrics"_s));
+  QObject::connect(ui_->action_lyrics_manager, &QAction::triggered, this, [this]() {
+    lyrics_manager_->show();
+    lyrics_manager_->raise();
+    lyrics_manager_->activateWindow();
+  });
   ui_->action_cover_manager->setIcon(IconLoader::Load(u"document-download"_s));
   ui_->action_edit_track->setIcon(IconLoader::Load(u"edit-rename"_s));
   ui_->action_edit_value->setIcon(IconLoader::Load(u"edit-rename"_s));
@@ -1533,6 +1557,7 @@ void MainWindow::DoExit() {
 
   if (exit_started_) return;
   exit_started_ = true;
+  if (lyrics_manager_) lyrics_manager_->close();
 
   QObject::connect(app_, &Application::ExitFinished, this, &MainWindow::ExitFinished);
   app_->Exit();

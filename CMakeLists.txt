@@ -765,6 +765,11 @@ set(SOURCES
   src/smartplaylists/smartplaylistwizardtypepage.cpp
   src/smartplaylists/smartplaylistwizardfinishpage.cpp
 
+  src/lyricsmanager/lyricsavailability.cpp
+  src/lyricsmanager/lyricsscanner.cpp
+  src/lyricsmanager/lyricsmanager.cpp
+  src/lyricsmanager/lyricsmanagermodel.cpp
+
   src/covermanager/albumcovermanager.cpp
   src/covermanager/albumcovermanagerlist.cpp
   src/covermanager/albumcoverloader.cpp
@@ -1087,6 +1092,9 @@ set(HEADERS
   src/smartplaylists/smartplaylistwizardplugin.h
   src/smartplaylists/smartplaylistwizardtypepage.h
   src/smartplaylists/smartplaylistwizardfinishpage.h
+
+  src/lyricsmanager/lyricsmanager.h
+  src/lyricsmanager/lyricsscanner.h
 
   src/covermanager/albumcovermanager.h
   src/covermanager/albumcovermanagerlist.h

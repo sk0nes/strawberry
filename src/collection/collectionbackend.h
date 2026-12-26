@@ -46,6 +46,7 @@
 class QThread;
 class TaskManager;
 class Database;
+struct CollectionLyricsPage;
 
 class CollectionBackendInterface : public QObject {
   Q_OBJECT
@@ -181,6 +182,9 @@ class CollectionBackend : public CollectionBackendInterface {
   void ChangeDirPath(const int id, const QString &old_path, const QString &new_path) override;
 
   SongList GetAllSongs() override;
+
+  // Read on the backend thread. Non-empty ids request a targeted refresh.
+  CollectionLyricsPage ReadLyricsPage(int after, int upper, const QList<int> &ids = {});
 
   QStringList GetAll(const QString &column);
   QStringList GetAllArtists() override;

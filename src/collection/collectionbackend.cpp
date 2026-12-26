@@ -54,6 +54,7 @@
 
 #include "collectiondirectory.h"
 #include "collectionbackend.h"
+#include "collectionlyrics.h"
 #include "collectionquery.h"
 #include "collectiontask.h"
 
@@ -133,6 +134,70 @@ void CollectionBackend::ReportErrors(const CollectionQuery &query) {
     Q_EMIT Error(tr("Unable to execute collection SQL query: %1").arg(sql_error.text()));
     Q_EMIT Error(tr("Failed SQL query: %1").arg(query.lastQuery()));
   }
+
+}
+
+CollectionLyricsPage CollectionBackend::ReadLyricsPage(int after, int upper, const QList<int> &ids) {
+
+  CollectionLyricsPage page;
+  if (source_ != Song::Source::Collection || ids.size() > CollectionLyricsPage::kLimit) {
+    page.error = tr("Invalid local collection request.");
+    return page;
+  }
+
+  QMutexLocker lock(db_->Mutex());
+  QSqlQuery query(db_->Connect());
+  query.setForwardOnly(true);
+  if (upper < 0 && ids.isEmpty()) {
+    // Freeze the upper bound so ongoing imports cannot extend this scan indefinitely.
+    if (!query.exec(QStringLiteral("SELECT (SELECT MAX(ROWID) FROM %1), (SELECT COUNT(*) FROM %1)").arg(songs_table_)) || !query.next()) {
+      page.error = query.lastError().text();
+      return page;
+    }
+    upper = query.value(0).toInt();
+    page.total = query.value(1).toInt();
+    query.finish();
+  }
+  page.upper = upper;
+
+  QString condition;
+  if (ids.isEmpty()) {
+    condition = QStringLiteral("ROWID > %1 AND ROWID <= %2").arg(after).arg(upper);
+  }
+  else {
+    QStringList numbers;
+    for (int id : ids) numbers << QString::number(id);
+    condition = QStringLiteral("ROWID IN (%1)").arg(numbers.join(u','));
+  }
+  if (!query.exec(QStringLiteral(
+          "SELECT ROWID, artist, title, album, url, cue_path, beginning, length, unavailable, "
+          "lyrics_storage_type, synced_lyrics_storage_type, lyrics, synced_lyrics "
+          "FROM %1 WHERE %2 ORDER BY ROWID LIMIT %3").arg(songs_table_, condition).arg(CollectionLyricsPage::kLimit))) {
+    page.error = query.lastError().text();
+    return page;
+  }
+
+  while (query.next()) {
+    CollectionLyricsPage::Entry entry;
+    auto &track = entry.track;
+    track.id = query.value(0).toInt();
+    track.artist = query.value(1).toString();
+    track.title = query.value(2).toString();
+    track.album = query.value(3).toString();
+    track.url = QUrl::fromEncoded(query.value(4).toByteArray());
+    track.cue_path = query.value(5).toString();
+    track.beginning = query.value(6).toLongLong();
+    track.length = query.value(7).toLongLong();
+    track.unavailable = query.value(8).toBool();
+    // Preserve unknown storage codes for review instead of coercing them to None.
+    track.plain_storage = static_cast<Song::StorageType>(query.value(9).toInt());
+    track.synced_storage = static_cast<Song::StorageType>(query.value(10).toInt());
+    entry.plain = query.value(11).toString();
+    entry.synced = query.value(12).toString();
+    page.entries.append(std::move(entry));
+  }
+  if (query.lastError().isValid()) page.error = query.lastError().text();
+  return page;
 
 }
 

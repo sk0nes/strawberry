@@ -132,6 +132,7 @@ add_test_file(src/streammetadataparser_test.cpp false)
 add_test_file(src/tagger_test.cpp false)
 add_test_file(src/taggerfilelocks_test.cpp false)
 add_test_file(src/collectionbackend_test.cpp false)
+add_test_file(src/lyricsmanager_test.cpp true)
 add_test_file(src/collectionwatcher_test.cpp false)
 add_test_file(src/collectionmodel_test.cpp true)
 # The album cover thumbnails depend on the device pixel ratio, so they are also tested with a scaled display.
