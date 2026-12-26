@@ -5,6 +5,7 @@
 #include "lrcliblookup.h"
 
 class LyricsScanner;
+class QCheckBox;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -18,12 +19,24 @@ class LyricsPreview : public QDialog {
   LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScanner *scanner, QWidget *parent);
   void Open(const LyricsAvailability::Result &selection);
 
+ Q_SIGNALS:
+  void SaveFeedback(const QString &message);
+
  protected:
   void hideEvent(QHideEvent *event) override;
 
  private:
   void ShowResults(const QList<LyricsMatch> &matches, const QString &error);
   void ShowCandidate();
+  void Save();
+  void UpdateSaveButton();
+
+  CollectionLyricsPage::Entry expected_;
+  LyricsAvailability::Result selection_;
+  QCheckBox *save_plain_;
+  QCheckBox *save_synced_;
+  QPushButton *save_;
+  bool saving_ = false;
 
   LrcLibLookup *lookup_;
   LyricsScanner *scanner_;

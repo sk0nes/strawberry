@@ -50,6 +50,7 @@
 #include "collection/collectionmanager.h"
 #include "covermanager/albumcoverloader.h"
 #include "covermanager/currentalbumcoverloader.h"
+#include "lyricsmanager/lyricspersistence.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
@@ -231,6 +232,31 @@ class PlaylistManagerTest : public ::testing::Test {
   SharedPtr<CurrentAlbumCoverLoader> current_albumcover_loader_;
   std::unique_ptr<PlaylistManager> playlist_manager_;
 };
+
+TEST_F(PlaylistManagerTest, ReviewedLyricsRefreshCurrentItem) {
+  WaitForOpenPlaylistsRestored();
+  QSqlQuery query(database_->Connect());
+  ASSERT_TRUE(query.prepare(u"INSERT INTO songs(url,source,artist,title,album,length) VALUES (?,2,'Artist','Title','Album',180000000000)"_s));
+  query.addBindValue(CreateLocalFile(u"test.mp3"_s).toString(QUrl::FullyEncoded));
+  ASSERT_TRUE(query.exec());
+  const int id = query.lastInsertId().toInt();
+  auto *playlist = playlist_manager_->current();
+  playlist->InsertCollectionItems({collection_backend_->GetSongById(id)});
+  playlist->set_current_row(0);
+  QSignalSpy updated(playlist_manager_.get(), &PlaylistManager::CurrentSongMetadataChanged);
+  LyricsPersistence::Request request;
+  request.expected = collection_backend_->ReadLyricsPage(0, 0, {id}).entries.first();
+  request.recording.duration = 180;
+  request.recording.fields.title = u"Title"_s;
+  request.recording.fields.artist = u"Artist"_s;
+  request.recording.fields.album = u"Album"_s;
+  request.recording.fields.lyrics = u"Test text"_s;
+  request.plain = true;
+  ASSERT_EQ(LyricsPersistence::Status::Saved, LyricsPersistence::Save(*collection_backend_, request).status);
+  ASSERT_EQ(1, updated.count());
+  EXPECT_EQ(request.recording.fields.lyrics, playlist->current_item_metadata().lyrics());
+  EXPECT_EQ(0, playlist->current_row());
+}
 
 // Regression test: closing a favorite playlist within the save delay deleted the playlist with its save timer, so the last changes were lost.
 TEST_F(PlaylistManagerTest, CloseFavoritePlaylistSavesPendingChanges) {

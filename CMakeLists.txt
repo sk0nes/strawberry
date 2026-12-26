@@ -767,6 +767,7 @@ set(SOURCES
 
   src/lyricsmanager/lyricsavailability.cpp
   src/lyricsmanager/lyricsmatch.cpp
+  src/lyricsmanager/lyricspersistence.cpp
   src/lyricsmanager/lrcliblookup.cpp
   src/lyricsmanager/lyricspreview.cpp
   src/lyricsmanager/lyricsscanner.cpp

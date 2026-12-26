@@ -39,7 +39,7 @@ tracks appear only under **All tracks** and **Unavailable**.
   needing review and then protected records. The remaining groups describe
   which forms of lyrics are present. Missing lyrics alone cannot identify
   instrumental tracks.
-- CUE tracks are listed separately and cannot be edited from this manager.
+- CUE tracks are listed separately. **Edit Lyrics** is disabled for them.
   Cancelling discards results, although a database query already running
   may finish. Closing the window clears the results.
 
@@ -58,9 +58,9 @@ absolute duration difference, separate plain and synchronized availability,
 and reasons for the selected match. The two tabs show the original plain text
 and valid timed text. The preview never derives plain lyrics from timed lines.
 Closing it clears the results. **Cancel search**, changing tracks, rescanning
-or closing the manager cancels pending work. No preview writes lyrics to the
-collection, tags, sidecar files or HTTP disk cache. The existing **Edit Lyrics**
-action operates independently of the preview.
+or closing the manager cancels a pending search. Lookup and preview alone
+leave the collection, tags, sidecar files and HTTP disk cache unchanged.
+**Edit Lyrics** operates independently of the preview.
 
 ### KDE Plasma verification
 
@@ -124,3 +124,47 @@ can miss unlabelled versions or flag words used in ordinary titles. Even a
 high-confidence match cannot verify a recording by audio or guarantee that
 timestamps align. The shared LRC parser checks syntax and meaningful timed
 content.
+
+## Phase 3 — Save reviewed lyrics
+
+1. Choose a recording and review its metadata, confidence reasons and text.
+2. Check **Plain lyrics**, **Synchronized lyrics** or both. The dialog selects
+   usable fields that are missing from the collection. Changing candidates
+   resets the choices for the new recording.
+3. Click **Save Lyrics**. An uncertain match requires a second confirmation
+   that defaults to **No**. Rejected and instrumental results cannot be saved.
+
+**Collection database** is the only enabled destination. Each CUE track has
+its own database row. The save leaves audio files and sidecars untouched,
+including when playback is configured to save lyrics to tags. Database lyrics
+take precedence when the collection watcher reindexes a track. Back up the
+collection database to keep these lyrics when moving to another profile.
+
+Strawberry's existing tag writer and LRC editor can replace existing content.
+They would need conditional writes and recovery for failures between a file
+write and an index update before the manager can offer those destinations.
+
+### Safety and refresh
+
+- The service checks the recording and LRC again, verifies local media
+  availability, compares indexed size and modification time when known and
+  checks the CUE sheet or synchronized sidecar as applicable. These filesystem
+  checks happen before the database transaction. They cannot lock out external
+  edits or identify a replacement with identical metadata.
+- The transaction compares the reviewed row, URL, start position, CUE path,
+  source, file metadata, artist, title, album, duration, both lyrics fields
+  and their storage owners. A reused row ID with different identity fails.
+  The index has no generation number for an identical delete and reinsert.
+- One conditional update fills only SQL NULL or empty fields with no owner.
+  Existing lyrics, deliberate clears and ambiguous states stay protected.
+  Both selected fields commit together after verification. A conflict or
+  failure leaves neither field partially saved. Closing the preview after
+  submitting a save does not cancel that write.
+- The manager reports the result below the table. Successful saves refresh
+  the affected row, counts, filters and linked playlist items through
+  `SongsLyricsChanged`. A track may leave the current filter. For a conflict,
+  update the collection if needed and review the latest entry again.
+
+### Phase 3 interactive verification
+
+The user reported that Phase 3 worked normally during interactive testing.

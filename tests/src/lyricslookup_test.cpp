@@ -2,6 +2,12 @@
 #include "gtest_include.h"
 
 #include <algorithm>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFile>
+#include <QMessageBox>
+#include <QSqlError>
+#include <QTemporaryDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,6 +24,7 @@
 #include "constants/timeconstants.h"
 #include "core/memorydatabase.h"
 #include "core/networkaccessmanager.h"
+#include "lyrics/lrcliblyricsprovider.h"
 #include "lyricsmanager/lyricsmanager.h"
 #include "lyricsmanager/lyricspreview.h"
 #include "lyricsmanager/lyricsscanner.h"
@@ -380,6 +387,281 @@ TEST(LyricsPreviewTest, SelectionCancellationAndReadOnlyCollection) {
   manager.close();
   EXPECT_FALSE(preview->isVisible());
   EXPECT_TRUE(network->current->aborted);
+}
+
+using LyricsPersistence::Status;
+
+class LyricsSaveTest : public ::testing::Test {
+ protected:
+  QTemporaryDir dir;
+  QString path = dir.filePath(u"曲 1.mp3"_s);
+  SharedPtr<Database> database;
+  SharedPtr<CollectionBackend> backend;
+  LyricsPersistence::Request request;
+
+  void Connect() {
+    database = std::make_shared<Database>(nullptr, nullptr, dir.filePath(u"test.db"_s));
+    backend = std::make_shared<CollectionBackend>();
+    backend->Init(database, nullptr, Song::Source::Collection, u"songs"_s);
+  }
+
+  void Exec(const QString &sql) {
+    QSqlQuery query(database->Connect());
+    ASSERT_TRUE(query.exec(sql)) << query.lastError().text().toStdString();
+  }
+
+  void SetUp() override {
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, path));
+    Connect();
+    QSqlQuery query(database->Connect());
+    ASSERT_TRUE(query.prepare(u"INSERT INTO songs(url,source,artist,title,album,length,lyrics,synced_lyrics) "
+                             "VALUES (?,2,'歌手 & A+','カタカナ','Album',190000000000,NULL,'')"_s));
+    query.addBindValue(QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded));
+    ASSERT_TRUE(query.exec());
+    request.expected = backend->ReadLyricsPage(0, 0, {1}).entries.first();
+    request.recording.fields = LrcLibLyricsProvider::ReadFields(Record());
+    request.recording.duration = 190;
+    request.plain = request.synced = true;
+  }
+
+  Status Save() { return LyricsPersistence::Save(*backend, request).status; }
+};
+
+TEST_F(LyricsSaveTest, BothPersistAcrossReopenAndNotifyOnlyAfterCommit) {
+  QSignalSpy updates(backend.get(), &CollectionBackend::SongsLyricsChanged);
+  EXPECT_EQ(Status::Saved, Save());
+  ASSERT_EQ(1, updates.size());
+  EXPECT_FALSE(updates.first()[1].toBool());
+  EXPECT_FALSE(updates.first()[2].toBool());
+  EXPECT_EQ(Status::Conflict, Save());
+  EXPECT_EQ(1, updates.size());
+  backend.reset();
+  database->Close();
+  database.reset();
+  Connect();
+  const auto song = backend->GetSongById(1);
+  EXPECT_EQ(request.recording.fields.lyrics, song.lyrics());
+  EXPECT_EQ(request.recording.fields.synced_lyrics, song.synced_lyrics());
+  EXPECT_EQ(Song::StorageType::Database, song.lyrics_storage_type());
+  EXPECT_EQ(Song::StorageType::Database, song.synced_lyrics_storage_type());
+}
+
+TEST_F(LyricsSaveTest, IndependentFieldsAndExistingData) {
+  request.synced = false;
+  ASSERT_EQ(Status::Saved, Save());
+  EXPECT_TRUE(backend->GetSongById(1).synced_lyrics().isEmpty());
+  request.expected = backend->ReadLyricsPage(0, 0, {1}).entries.first();
+  request.recording.fields.lyrics = u"Replacement"_s;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.plain = false;
+  request.synced = true;
+  ASSERT_EQ(Status::Saved, Save());
+  EXPECT_EQ(u"テスト"_s, backend->GetSongById(1).lyrics());
+  EXPECT_EQ(request.recording.fields.synced_lyrics, backend->GetSongById(1).synced_lyrics());
+}
+
+TEST_F(LyricsSaveTest, StaleIdentityOwnershipAndReusedRowId) {
+  QSignalSpy changes(backend.get(), &CollectionBackend::SongsLyricsChanged);
+  Exec(u"CREATE TEMP TABLE original AS SELECT * FROM songs"_s);
+  for (const auto &change : {u"lyrics_storage_type=1", u"synced_lyrics_storage_type=1", u"lyrics=' '",
+                             u"synced_lyrics='new', synced_lyrics_storage_type=2", u"unavailable=1",
+                             u"source=1", u"url='file:///other'", u"beginning=20", u"cue_path='album.cue'",
+                             u"title='other'", u"artist='other'", u"album='other'", u"length=30", u"mtime=12"}) {
+    Exec(u"UPDATE songs SET "_s + change);
+    EXPECT_EQ(Status::Conflict, Save());
+    Exec(u"DELETE FROM songs"_s);
+    Exec(u"INSERT INTO songs SELECT * FROM original"_s);
+  }
+  Exec(u"DELETE FROM songs"_s);
+  EXPECT_EQ(Status::Conflict, Save());
+  Exec(u"INSERT INTO songs SELECT * FROM original"_s);
+  Exec(u"UPDATE songs SET ctime=456"_s);
+  EXPECT_EQ(Status::Conflict, Save());
+  Exec(u"UPDATE songs SET lyrics_storage_type=1"_s);
+  request.expected = backend->ReadLyricsPage(0, 0, {1}).entries.first();
+  EXPECT_EQ(Status::Skipped, Save());
+  EXPECT_TRUE(changes.isEmpty());
+}
+
+TEST_F(LyricsSaveTest, ConcurrentEditorWinsBeforeQueuedWrite) {
+  LyricsScanner scanner(backend);
+  auto future = scanner.Save(request);
+  Exec(u"UPDATE songs SET lyrics='Edited',lyrics_storage_type=1"_s);
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return future.isFinished(); }));
+  EXPECT_EQ(Status::Conflict, future.result().status);
+  EXPECT_EQ(u"Edited"_s, backend->GetSongById(1).lyrics());
+  EXPECT_TRUE(backend->GetSongById(1).synced_lyrics().isEmpty());
+}
+
+TEST_F(LyricsSaveTest, InvalidAndUnconfirmedCandidates) {
+  request.recording.fields.synced_lyrics = u"[00:00] "_s;
+  request.confirmed_uncertain = true;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.recording.fields.synced_lyrics = u"invalid"_s;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.synced = false;
+  request.recording.instrumental = true;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.recording.instrumental = false;
+  request.recording.duration = 210;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.recording.duration = 193;
+  request.confirmed_uncertain = false;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.confirmed_uncertain = true;
+  EXPECT_EQ(Status::Saved, Save());
+}
+
+TEST_F(LyricsSaveTest, CueDatabaseOnlyPreservesFilesAndOtherTracks) {
+  QFile cue(dir.filePath(u"album.cue"_s));
+  ASSERT_TRUE(cue.open(QIODevice::WriteOnly));
+  cue.close();
+  QSqlQuery update(database->Connect());
+  ASSERT_TRUE(update.prepare(u"UPDATE songs SET cue_path=?,filetype=0"_s));
+  update.addBindValue(cue.fileName());
+  ASSERT_TRUE(update.exec());
+  Exec(u"INSERT INTO songs (url, source, beginning, cue_path) SELECT url,source,1000,cue_path FROM songs"_s);
+  request.expected = backend->ReadLyricsPage(0, 0, {1}).entries.first();
+  QFile audio(path);
+  ASSERT_TRUE(audio.open(QIODevice::ReadOnly));
+  const auto before = audio.readAll();
+  audio.close();
+  QFile sidecar(dir.filePath(u"曲 1.lrc"_s));
+  ASSERT_TRUE(sidecar.open(QIODevice::WriteOnly));
+  sidecar.write("keep");
+  sidecar.close();
+  for (auto storage : {Song::StorageType::Tag, Song::StorageType::File, Song::StorageType::None}) {
+    request.destination = storage;
+    EXPECT_EQ(Status::Skipped, Save());
+  }
+  request.destination = Song::StorageType::Database;
+  EXPECT_EQ(Status::Saved, Save());
+  EXPECT_TRUE(backend->GetSongById(2).lyrics().isEmpty());
+  ASSERT_TRUE(audio.open(QIODevice::ReadOnly));
+  EXPECT_EQ(before, audio.readAll());
+  ASSERT_TRUE(sidecar.open(QIODevice::ReadOnly));
+  EXPECT_EQ("keep", sidecar.readAll());
+}
+
+TEST_F(LyricsSaveTest, UnindexedMediaAndSidecarChanges) {
+  QFile sidecar(dir.filePath(u"曲 1.LRC"_s));
+  ASSERT_TRUE(sidecar.open(QIODevice::WriteOnly));
+  sidecar.write("[00:01]external");
+  sidecar.close();
+  EXPECT_EQ(Status::Conflict, Save());
+  request.synced = false;
+  Exec(u"UPDATE songs SET filesize=1"_s);
+  request.expected = backend->ReadLyricsPage(0, 0, {1}).entries.first();
+  EXPECT_EQ(Status::Conflict, Save());
+  EXPECT_TRUE(backend->GetSongById(1).lyrics().isEmpty());
+}
+
+TEST_F(LyricsSaveTest, FailureRollsBackBothFields) {
+  QSignalSpy updates(backend.get(), &CollectionBackend::SongsLyricsChanged);
+  Exec(u"PRAGMA query_only=ON"_s);
+  EXPECT_EQ(Status::Error, Save());
+  Exec(u"PRAGMA query_only=OFF"_s);
+  // Simulate a storage failure that silently drops the second field.
+  Exec(u"CREATE TEMP TRIGGER lose_synced AFTER UPDATE OF synced_lyrics ON songs "
+       "BEGIN UPDATE songs SET synced_lyrics=NULL WHERE ROWID=NEW.ROWID; END"_s);
+  EXPECT_EQ(Status::Error, Save());
+  EXPECT_EQ(request.expected, backend->ReadLyricsPage(0, 0, {1}).entries.first());
+  ASSERT_TRUE(QFile::remove(path));
+  EXPECT_EQ(Status::Error, Save());
+  EXPECT_TRUE(updates.isEmpty());
+}
+
+TEST_F(LyricsSaveTest, HighConfidenceNeedsClickAndPreservesChoicesOnRetry) {
+  auto network = std::make_shared<Network>();
+  LyricsScanner scanner(backend);
+  LyricsPreview preview(network, &scanner, nullptr);
+  preview.Open(LyricsAvailability::Classify(request.expected));
+  auto *results = preview.findChild<QTreeWidget*>();
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return network->current != nullptr; }));
+  network->current->Complete(200, QJsonDocument(Record()).toJson());
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return results->topLevelItemCount() == 1; }));
+  EXPECT_EQ(request.expected, backend->ReadLyricsPage(0, 0, {1}).entries.first());
+  QPushButton *save = nullptr;
+  for (auto *button : preview.findChildren<QPushButton*>()) {
+    if (button->text() == u"Save Lyrics"_s) save = button;
+  }
+  ASSERT_TRUE(save);
+  for (auto *box : preview.findChildren<QCheckBox*>()) {
+    box->setChecked(false);
+  }
+  EXPECT_FALSE(save->isEnabled());
+  for (auto *box : preview.findChildren<QCheckBox*>()) {
+    if (box->text() == u"Plain lyrics"_s) box->setChecked(true);
+  }
+  QSignalSpy feedback(&preview, &LyricsPreview::SaveFeedback);
+  Exec(u"PRAGMA query_only=ON"_s);
+  save->click();
+  EXPECT_FALSE(save->isEnabled());
+  ASSERT_TRUE(feedback.wait());
+  EXPECT_TRUE(preview.isVisible());
+  Exec(u"PRAGMA query_only=OFF"_s);
+  save->click();
+  ASSERT_TRUE(feedback.wait());
+  EXPECT_FALSE(preview.isVisible());
+  EXPECT_EQ(request.recording.fields.lyrics, backend->GetSongById(1).lyrics());
+  EXPECT_TRUE(backend->GetSongById(1).synced_lyrics().isEmpty());
+}
+
+TEST_F(LyricsSaveTest, PreviewConfirmationAndFilteredRefresh) {
+  auto network = std::make_shared<Network>();
+  LyricsManager manager(backend, network);
+  manager.show();
+  auto *scanner = manager.findChild<LyricsScanner*>();
+  auto *preview = manager.findChild<LyricsPreview*>();
+  auto *table = manager.findChild<QTableView*>();
+  auto *results = manager.findChild<QTreeWidget*>();
+  auto *filter = manager.findChild<QComboBox*>(QString(), Qt::FindDirectChildrenOnly);
+  ASSERT_TRUE(scanner && preview && table && results && filter);
+  QSignalSpy done(scanner, &LyricsScanner::Finished);
+  QSignalSpy feedback(preview, &LyricsPreview::SaveFeedback);
+  scanner->Start();
+  ASSERT_TRUE(done.wait());
+  filter->setCurrentIndex(1);
+  table->selectRow(0);
+  preview->Open(LyricsAvailability::Classify(request.expected));
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return network->current != nullptr; }));
+  network->current->Complete(404, {});
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return network->requests.size() == 2; }));
+  auto uncertain = Record();
+  uncertain["duration"_L1] = 194;
+  auto rejected = Record(9);
+  rejected["instrumental"_L1] = true;
+  network->current->Complete(200, QJsonDocument(QJsonArray{uncertain, rejected}).toJson());
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return results->topLevelItemCount() == 2; }));
+  QPushButton *save = nullptr;
+  for (auto *button : preview->findChildren<QPushButton*>()) {
+    if (button->text() == u"Save Lyrics"_s) save = button;
+  }
+  ASSERT_TRUE(save);
+  results->setCurrentItem(results->topLevelItem(1));
+  EXPECT_FALSE(save->isEnabled());
+  results->setCurrentItem(results->topLevelItem(0));
+  ASSERT_TRUE(save->isEnabled());
+  for (auto *box : preview->findChildren<QCheckBox*>()) {
+    if (box->text() == u"Plain lyrics"_s) box->setChecked(false);
+  }
+  const auto answer = [preview, save](QMessageBox::StandardButton response) {
+    QTimer::singleShot(0, preview, [preview, response]() {
+      auto *prompt = preview->findChild<QMessageBox*>();
+      ASSERT_TRUE(prompt);
+      prompt->button(response)->click();
+    });
+    save->click();
+  };
+  answer(QMessageBox::No);
+  EXPECT_TRUE(feedback.isEmpty());
+  EXPECT_TRUE(backend->GetSongById(1).synced_lyrics().isEmpty());
+  answer(QMessageBox::Yes);
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return !feedback.isEmpty() && table->model()->rowCount() == 0; }));
+  EXPECT_TRUE(backend->GetSongById(1).lyrics().isEmpty());
+  EXPECT_EQ(request.recording.fields.synced_lyrics, backend->GetSongById(1).synced_lyrics());
+  EXPECT_FALSE(preview->isVisible());
 }
 
 }  // namespace

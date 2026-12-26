@@ -7,16 +7,16 @@
 
 namespace {
 
-// Run reads on the backend's own thread and connection. Neither the queued
-// read nor the pool continuation needs a pointer to the dialog or scanner.
-template<typename Read>
-auto ReadAsync(CollectionBackend *backend, Read read) {
-  using Value = decltype(read(backend));
+// Run operations on the backend's own thread and connection. Neither the queued
+// operation nor the pool continuation needs a pointer to the dialog or scanner.
+template<typename Operation>
+auto OnBackend(CollectionBackend *backend, Operation operation) {
+  using Value = decltype(operation(backend));
   auto promise = std::make_shared<QPromise<Value>>();
   promise->start();
   auto future = promise->future();
-  QMetaObject::invokeMethod(backend, [promise, backend, read]() {
-    promise->addResult(read(backend));
+  QMetaObject::invokeMethod(backend, [promise, backend, operation]() {
+    promise->addResult(operation(backend));
     promise->finish();
   }, Qt::QueuedConnection);
   return future;
@@ -88,7 +88,7 @@ void LyricsScanner::Next() {
 
   busy_ = true;
   const std::weak_ptr<Generation> generation = generation_;
-  auto future = ReadAsync(backend_.get(), [ids, generation, after = after_, upper = upper_](CollectionBackend *backend) {
+  auto future = OnBackend(backend_.get(), [ids, generation, after = after_, upper = upper_](CollectionBackend *backend) {
     if (generation.expired()) return CollectionLyricsPage{};
     return backend->ReadLyricsPage(after, upper, ids);
   }).then(QtFuture::Launch::Async, [ids, generation](const CollectionLyricsPage &page) {
@@ -134,12 +134,18 @@ void LyricsScanner::Next() {
 
 }
 
-QFuture<LyricsAvailability::Result> LyricsScanner::Recheck(int id) {
-  return ReadAsync(backend_.get(), [id](CollectionBackend *backend) {
+QFuture<LyricsScanner::Review> LyricsScanner::Recheck(int id) {
+  return OnBackend(backend_.get(), [id](CollectionBackend *backend) {
     return backend->ReadLyricsPage(0, 0, {id});
   }).then(QtFuture::Launch::Async, [](const CollectionLyricsPage &page) {
-    if (!page.error.isEmpty() || page.entries.size() != 1) return LyricsAvailability::Result{};
-    return LyricsAvailability::Classify(page.entries.first());
+    if (!page.error.isEmpty() || page.entries.size() != 1) return Review{};
+    return Review{page.entries.first(), LyricsAvailability::Classify(page.entries.first())};
+  });
+}
+
+QFuture<LyricsPersistence::Result> LyricsScanner::Save(const LyricsPersistence::Request &request) {
+  return OnBackend(backend_.get(), [request](CollectionBackend *backend) {
+    return LyricsPersistence::Save(*backend, request);
   });
 }
 
@@ -160,7 +166,7 @@ void LyricsScanner::RequestEdit(const CollectionLyricsTrack &track) {
       Q_EMIT EditUnavailable();
     }
   });
-  watcher->setFuture(ReadAsync(backend_.get(), [id = track.id, generation](CollectionBackend *backend) {
+  watcher->setFuture(OnBackend(backend_.get(), [id = track.id, generation](CollectionBackend *backend) {
     if (generation.expired()) return Song();
     return backend->GetSongById(id);
   }));

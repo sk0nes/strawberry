@@ -16,6 +16,10 @@ struct CollectionLyricsTrack {
   qint64 beginning = 0;
   qint64 length = -1;
   bool unavailable = false;
+  Song::Source source = Song::Source::Unknown;
+  int directory_id = -1;
+  int filetype = 0;
+  qint64 size = -1, ctime = -1, mtime = -1, lrc_mtime = 0;
   Song::StorageType plain_storage = Song::StorageType::None;
   Song::StorageType synced_storage = Song::StorageType::None;
 };
@@ -23,6 +27,7 @@ struct CollectionLyricsTrack {
 struct CollectionLyricsPage {
   static constexpr int kLimit = 320;
   struct Entry {
+    bool operator==(const Entry &) const = default;
     CollectionLyricsTrack track;
     QString plain, synced;
   };

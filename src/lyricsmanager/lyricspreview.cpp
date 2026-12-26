@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lyricspreview.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QMessageBox>
+#include <QStandardItemModel>
 #include <QFutureWatcher>
 #include <QHeaderView>
 #include <QLabel>
@@ -52,7 +56,31 @@ LyricsPreview::LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScan
   tabs_->addTab(synced_, tr("Synchronized lyrics"));
   layout->addWidget(tabs_, 3);
 
+  auto *options = new QHBoxLayout;
+  save_plain_ = new QCheckBox(tr("Plain lyrics"), this);
+  save_synced_ = new QCheckBox(tr("Synchronized lyrics"), this);
+  auto *destination = new QComboBox(this);
+  destination->addItems({tr("Collection database"), tr("Embedded tags"), tr("LRC sidecar")});
+  destination->setToolTip(tr("Only the database supports a conditional save that protects existing lyrics."));
+  auto *model = qobject_cast<QStandardItemModel*>(destination->model());
+  model->item(1)->setEnabled(false);
+  model->item(2)->setEnabled(false);
+  options->addWidget(save_plain_);
+  options->addWidget(save_synced_);
+  options->addStretch();
+  options->addWidget(new QLabel(tr("Save to"), this));
+  options->addWidget(destination);
+  layout->addLayout(options);
+  auto *hint = new QLabel(tr("Only missing fields can be filled. Lyrics stay in this collection. Audio files and LRC files are unchanged."), this);
+  hint->setWordWrap(true);
+  layout->addWidget(hint);
+
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+  save_ = buttons->addButton(tr("Save Lyrics"), QDialogButtonBox::ActionRole);
+  save_->setAutoDefault(false);
+  connect(save_, &QPushButton::clicked, this, &LyricsPreview::Save);
+  connect(save_plain_, &QCheckBox::toggled, this, &LyricsPreview::UpdateSaveButton);
+  connect(save_synced_, &QCheckBox::toggled, this, &LyricsPreview::UpdateSaveButton);
   cancel_ = buttons->addButton(tr("Cancel search"), QDialogButtonBox::ActionRole);
   layout->addWidget(buttons);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
@@ -72,19 +100,25 @@ void LyricsPreview::Open(const LyricsAvailability::Result &selection) {
   const auto duration = target.length > 0 ? tr("%1 s").arg(double(target.length) / kNsecPerSec, 0, 'f', 1) : tr("Unknown duration");
   track_->setText(tr("%1 — %2 · %3 · %4").arg(target.artist, target.title, target.album, duration));
   status_->setText(tr("Checking collection metadata…"));
+  save_plain_->setEnabled(false);
+  save_synced_->setEnabled(false);
+  save_->setEnabled(false);
   cancel_->show();
   show();
   // A collection update may still be queued when the user clicks Find.
-  auto *watcher = new QFutureWatcher<LyricsAvailability::Result>(this);
-  connect(watcher, &QFutureWatcher<LyricsAvailability::Result>::finished, this,
+  auto *watcher = new QFutureWatcher<LyricsScanner::Review>(this);
+  connect(watcher, &QFutureWatcher<LyricsScanner::Review>::finished, this,
           [this, watcher, target, generation = ++generation_]() {
     watcher->deleteLater();
     if (generation != generation_ || watcher->isCanceled()) return;
-    const auto current = watcher->result();
+    const auto review = watcher->result();
+    const auto &current = review.selection;
     if (current.track != target || !LyricsMatch::Eligible(current)) {
       ShowResults({}, tr("Cannot verify the selected track. Rescan the collection and check its lyrics status."));
       return;
     }
+    expected_ = review.entry;
+    selection_ = current;
     lookup_->Start(current);
   });
   watcher->setFuture(scanner_->Recheck(target.id));
@@ -94,8 +128,8 @@ void LyricsPreview::ShowResults(const QList<LyricsMatch> &matches, const QString
   cancel_->hide();
   if (!error.isEmpty()) status_->setText(error);
   else if (matches.isEmpty()) status_->setText(tr("No LRCLIB results for this track."));
-  else if (matches.size() == 1) status_->setText(tr("Read-only preview · One candidate"));
-  else status_->setText(tr("Read-only preview · %1 candidates · Select a recording to inspect the match.").arg(matches.size()));
+  else if (matches.size() == 1) status_->setText(tr("One candidate"));
+  else status_->setText(tr("%1 candidates · Select a recording to inspect the match.").arg(matches.size()));
 
   matches_ = matches;
   for (const auto &match : matches_) {
@@ -121,11 +155,77 @@ void LyricsPreview::ShowCandidate() {
   plain_->setPlainText(match.plain ? fields.lyrics : tr("No plain lyrics."));
   synced_->setPlainText(match.synced ? fields.synced_lyrics : tr("No valid synchronized lyrics."));
   tabs_->setCurrentIndex(match.synced ? 1 : 0);
+
+  const bool allowed = !saving_ && match.confidence != LyricsMatch::Confidence::Rejected &&
+                       !match.recording.instrumental && LyricsPersistence::Supported(selection_, Song::StorageType::Database);
+  save_plain_->setEnabled(allowed && match.plain && selection_.plain == LyricsAvailability::State::Missing);
+  save_synced_->setEnabled(allowed && match.synced && selection_.synced == LyricsAvailability::State::Missing);
+  save_plain_->setChecked(save_plain_->isEnabled());
+  save_synced_->setChecked(save_synced_->isEnabled());
+  UpdateSaveButton();
+}
+
+void LyricsPreview::UpdateSaveButton() {
+  save_->setEnabled(!saving_ && (save_plain_->isChecked() || save_synced_->isChecked()));
+}
+
+void LyricsPreview::Save() {
+  const int index = table_->indexOfTopLevelItem(table_->currentItem());
+  if (saving_ || index < 0 || index >= matches_.size()) return;
+  const auto match = matches_.at(index);
+  const auto generation = generation_;
+  LyricsPersistence::Request request{expected_, match.recording, save_plain_->isChecked(), save_synced_->isChecked()};
+  if (match.confidence == LyricsMatch::Confidence::Uncertain) {
+    if (QMessageBox::question(this, tr("Uncertain recording"),
+                              tr("The recording may differ. Save the selected lyrics anyway?"),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
+        generation != generation_ || table_->currentIndex().row() != index) return;
+    request.confirmed_uncertain = true;
+  }
+
+  saving_ = true;
+  const bool allow_plain = save_plain_->isEnabled();
+  const bool allow_synced = save_synced_->isEnabled();
+  save_->setEnabled(false);
+  save_plain_->setEnabled(false);
+  save_synced_->setEnabled(false);
+  table_->setEnabled(false);
+  status_->setText(tr("Saving lyrics…"));
+  auto *watcher = new QFutureWatcher<LyricsPersistence::Result>(this);
+  connect(watcher, &QFutureWatcherBase::finished, this,
+          [this, watcher, generation, allow_plain, allow_synced, title = expected_.track.title]() {
+    watcher->deleteLater();
+    if (watcher->isCanceled()) return;
+    const auto result = watcher->result();
+    // A successful targeted refresh may already have filtered the row away.
+    const auto message = result.status == LyricsPersistence::Status::Error
+        ? tr("Save failed. %1").arg(result.message) : result.message;
+    Q_EMIT SaveFeedback(tr("%1 — %2").arg(title, message));
+    if (generation != generation_) return;
+    if (result.status == LyricsPersistence::Status::Saved || result.status == LyricsPersistence::Status::Conflict) {
+      close();
+      return;
+    }
+    saving_ = false;
+    table_->setEnabled(true);
+    status_->setText(message);
+    // Preserve the user's choices across a retry.
+    save_plain_->setEnabled(allow_plain);
+    save_synced_->setEnabled(allow_synced);
+    UpdateSaveButton();
+  });
+  watcher->setFuture(scanner_->Save(request));
 }
 
 void LyricsPreview::hideEvent(QHideEvent *event) {
   ++generation_;
   lookup_->Cancel();
+  saving_ = false;
+  expected_ = {};
+  selection_ = {};
+  save_plain_->setChecked(false);
+  save_synced_->setChecked(false);
+  table_->setEnabled(true);
   matches_.clear();
   table_->clear();
   reasons_->clear();

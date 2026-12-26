@@ -95,6 +95,16 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<Net
   details_->setWordWrap(true);
   details_->setTextInteractionFlags(Qt::TextSelectableByMouse);
   layout->addWidget(details_);
+  auto *feedback = new QLabel(this);
+  feedback->setTextFormat(Qt::PlainText);
+  feedback->setWordWrap(true);
+  feedback->hide();
+  layout->addWidget(feedback);
+  connect(preview_, &LyricsPreview::SaveFeedback, this, [feedback](const QString &message) {
+    feedback->setText(message);
+    feedback->show();
+  });
+  connect(scanner_, &LyricsScanner::Reset, feedback, &QLabel::hide);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
   buttons->addButton(find_, QDialogButtonBox::ActionRole);
   buttons->addButton(edit_, QDialogButtonBox::ActionRole);
@@ -196,7 +206,7 @@ void LyricsManager::UpdateSelection() {
   const auto &result = model_->Row(index.row());
   const auto &track = result.track;
   find_->setEnabled(LyricsMatch::Eligible(result));
-  find_->setToolTip(find_->isEnabled() ? tr("Send this track’s metadata to LRCLIB for a read-only preview.")
+  find_->setToolTip(find_->isEnabled() ? tr("Send this track’s metadata to LRCLIB to preview lyrics.")
                                        : tr("Requires an available track, artist and title, with no protected or unknown fields."));
   edit_->setEnabled(!track.unavailable && track.cue_path.isEmpty() && track.url.isLocalFile());
   details_->setText(tr("%1 · Plain — %2 · Synchronized — %3")

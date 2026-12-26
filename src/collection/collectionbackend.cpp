@@ -171,7 +171,8 @@ CollectionLyricsPage CollectionBackend::ReadLyricsPage(int after, int upper, con
   }
   if (!query.exec(QStringLiteral(
           "SELECT ROWID, artist, title, album, url, cue_path, beginning, length, unavailable, "
-          "lyrics_storage_type, synced_lyrics_storage_type, lyrics, synced_lyrics "
+          "lyrics_storage_type, synced_lyrics_storage_type, lyrics, synced_lyrics, "
+          "source, directory_id, filetype, filesize, ctime, mtime, lrc_mtime "
           "FROM %1 WHERE %2 ORDER BY ROWID LIMIT %3").arg(songs_table_, condition).arg(CollectionLyricsPage::kLimit))) {
     page.error = query.lastError().text();
     return page;
@@ -194,6 +195,13 @@ CollectionLyricsPage CollectionBackend::ReadLyricsPage(int after, int upper, con
     track.synced_storage = static_cast<Song::StorageType>(query.value(10).toInt());
     entry.plain = query.value(11).toString();
     entry.synced = query.value(12).toString();
+    track.source = static_cast<Song::Source>(query.value(13).toInt());
+    track.directory_id = query.value(14).toInt();
+    track.filetype = query.value(15).toInt();
+    track.size = query.value(16).toLongLong();
+    track.ctime = query.value(17).toLongLong();
+    track.mtime = query.value(18).toLongLong();
+    track.lrc_mtime = query.value(19).toLongLong();
     page.entries.append(std::move(entry));
   }
   if (query.lastError().isValid()) page.error = query.lastError().text();

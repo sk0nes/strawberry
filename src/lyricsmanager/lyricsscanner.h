@@ -5,7 +5,7 @@
 #include <QObject>
 #include <QSet>
 #include "includes/shared_ptr.h"
-#include "lyricsavailability.h"
+#include "lyricspersistence.h"
 
 class CollectionBackend;
 
@@ -17,7 +17,12 @@ class LyricsScanner : public QObject {
 
   void Start();
   void Cancel();
-  QFuture<LyricsAvailability::Result> Recheck(int id);
+  struct Review {
+    CollectionLyricsPage::Entry entry;
+    LyricsAvailability::Result selection;
+  };
+  QFuture<Review> Recheck(int id);
+  QFuture<LyricsPersistence::Result> Save(const LyricsPersistence::Request &request);
   void RequestEdit(const CollectionLyricsTrack &track);
 
  Q_SIGNALS:
