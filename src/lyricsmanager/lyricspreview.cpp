@@ -19,9 +19,9 @@
 
 using namespace Qt::Literals::StringLiterals;
 
-LyricsPreview::LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScanner *scanner, QWidget *parent)
+LyricsPreview::LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScanner *scanner, QWidget *parent, SharedPtr<LyricsProviders> providers)
     : QDialog(parent),
-      lookup_(new LrcLibLookup(std::move(network), this)),
+      lookup_(new LyricsLookup(std::move(network), std::move(providers), this)),
       scanner_(scanner),
       track_(new QLabel(this)),
       status_(new QLabel(this)),
@@ -31,7 +31,7 @@ LyricsPreview::LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScan
       plain_(new QPlainTextEdit(tabs_)),
       synced_(new QPlainTextEdit(tabs_)) {
 
-  setWindowTitle(tr("Find Lyrics — LRCLIB"));
+  setWindowTitle(tr("Find Lyrics"));
   resize(1020, 610);
   auto *layout = new QVBoxLayout(this);
   for (auto *label : {track_, status_, reasons_}) {
@@ -44,9 +44,10 @@ LyricsPreview::LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScan
   table_->setRootIsDecorated(false);
   table_->setAlternatingRowColors(true);
   table_->setHeaderLabels({tr("Confidence"), tr("Artist"), tr("Title"), tr("Album"), tr("Duration"),
-                           tr("Difference"), tr("Plain"), tr("Synced"), tr("LRCLIB ID")});
+                           tr("Difference"), tr("Plain"), tr("Synced"), tr("Record ID"), tr("Provider")});
   table_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
   table_->header()->setStretchLastSection(false);
+  table_->header()->moveSection(9, 0);
   for (int column : {1, 2, 3}) table_->header()->setSectionResizeMode(column, QHeaderView::Stretch);
   layout->addWidget(table_, 2);
   layout->addWidget(reasons_);
@@ -85,12 +86,13 @@ LyricsPreview::LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScan
   layout->addWidget(buttons);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
   connect(cancel_, &QPushButton::clicked, this, &QDialog::close);
-  connect(lookup_, &LrcLibLookup::Progress, status_, &QLabel::setText);
-  connect(lookup_, &LrcLibLookup::Finished, this, &LyricsPreview::ShowResults);
+  connect(lookup_, &LyricsLookup::Progress, status_, &QLabel::setText);
+  connect(lookup_, &LyricsLookup::Finished, this, &LyricsPreview::ShowResults);
   connect(table_, &QTreeWidget::currentItemChanged, this, &LyricsPreview::ShowCandidate);
 }
 
-void LyricsPreview::Open(const LyricsAvailability::Result &selection) {
+void LyricsPreview::Open(const LyricsAvailability::Result &selection, const LyricsLookup::Options &options,
+                         const std::optional<LyricsSearchResult> &local) {
   if (isVisible()) {
     raise();
     activateWindow();
@@ -108,7 +110,7 @@ void LyricsPreview::Open(const LyricsAvailability::Result &selection) {
   // A collection update may still be queued when the user clicks Find.
   auto *watcher = new QFutureWatcher<LyricsScanner::Review>(this);
   connect(watcher, &QFutureWatcher<LyricsScanner::Review>::finished, this,
-          [this, watcher, target, generation = ++generation_]() {
+          [this, watcher, target, options, local, generation = ++generation_]() {
     watcher->deleteLater();
     if (generation != generation_ || watcher->isCanceled()) return;
     const auto review = watcher->result();
@@ -119,7 +121,12 @@ void LyricsPreview::Open(const LyricsAvailability::Result &selection) {
     }
     expected_ = review.entry;
     selection_ = current;
-    lookup_->Start(current);
+    if (local) {
+      LyricsMatch::Recording recording;
+      recording.fields = *local;
+      ShowResults({LyricsMatch::Evaluate(current.track, recording)}, {});
+    }
+    else lookup_->Start(current, options);
   });
   watcher->setFuture(scanner_->Recheck(target.id));
 }
@@ -127,7 +134,7 @@ void LyricsPreview::Open(const LyricsAvailability::Result &selection) {
 void LyricsPreview::ShowResults(const QList<LyricsMatch> &matches, const QString &error) {
   cancel_->hide();
   if (!error.isEmpty()) status_->setText(error);
-  else if (matches.isEmpty()) status_->setText(tr("No LRCLIB results for this track."));
+  else if (matches.isEmpty()) status_->setText(tr("No results for this track."));
   else if (matches.size() == 1) status_->setText(tr("One candidate"));
   else status_->setText(tr("%1 candidates · Select a recording to inspect the match.").arg(matches.size()));
 
@@ -137,9 +144,10 @@ void LyricsPreview::ShowResults(const QList<LyricsMatch> &matches, const QString
     const QString duration = r.duration > 0 ? tr("%1 s").arg(r.duration, 0, 'f', 1) : tr("Unknown");
     const QString difference = match.difference ? tr("%1 s").arg(*match.difference, 0, 'f', 2) : tr("Unknown");
     const auto synced = match.synced ? tr("Yes") : r.fields.synced_lyrics.isEmpty() ? tr("No") : tr("Invalid");
-    auto *item = new QTreeWidgetItem(table_, {match.Label(), r.fields.artist, r.fields.title, r.fields.album, duration,
-                                            difference, match.plain ? tr("Yes") : tr("No"), synced,
-                                            r.id ? QString::number(r.id) : tr("Unknown")});
+    const auto display = [](const QString &text) { return text.isEmpty() ? tr("Unknown") : text; };
+    auto *item = new QTreeWidgetItem(table_, {match.Label(), display(r.fields.artist), display(r.fields.title),
+                                            display(r.fields.album), duration, difference, match.plain ? tr("Yes") : tr("No"),
+                                            synced, r.id ? QString::number(r.id) : tr("Unknown"), r.fields.provider});
     item->setToolTip(0, match.reasons.join(u" · "_s).toHtmlEscaped());
     for (int column : {1, 2, 3}) item->setToolTip(column, item->text(column).toHtmlEscaped());
   }

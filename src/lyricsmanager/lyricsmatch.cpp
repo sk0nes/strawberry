@@ -77,22 +77,25 @@ LyricsMatch LyricsMatch::Evaluate(const CollectionLyricsTrack &track, const Reco
   const auto other_artist = Normalize(fields.artist);
   const auto other_album = Normalize(fields.album);
 
-  if (!Known(title) || !Known(artist) || !Known(other_title) || !Known(other_artist)) {
-    flag(Confidence::Rejected, tr("Missing or unreliable title or artist"));
-  }
-  else {
-    if (title == other_title) match.reasons << tr("Title matches");
-    else if (Similar(title, other_title)) flag(Confidence::Uncertain, tr("Similar title"));
-    else flag(Confidence::Rejected, tr("Title differs"));
-    if (artist == other_artist) match.reasons << tr("Artist matches");
-    else if (Similar(artist, other_artist)) flag(Confidence::Uncertain, tr("Similar artist"));
-    else flag(Confidence::Rejected, tr("Artist differs"));
-  }
+  // LRCLIB promises both identity fields. A text-only source may supply
+  // neither. Compare every supplied field, even when the other is absent.
+  const bool strict = fields.provider.isEmpty() || fields.provider == u"LrcLib";
+  const auto compare = [&](const QString &local, const QString &remote, const QString &missing,
+                           const QString &equal, const QString &similar, const QString &different) {
+    if (!Known(local) || !Known(remote)) {
+      flag(!strict && Known(local) && remote.isEmpty() ? Confidence::Uncertain : Confidence::Rejected, missing);
+    }
+    else if (local == remote) match.reasons << equal;
+    else if (Similar(local, remote)) flag(Confidence::Uncertain, similar);
+    else flag(Confidence::Rejected, different);
+  };
+  compare(title, other_title, tr("Title unavailable or unreliable"), tr("Title matches"), tr("Similar title"), tr("Title differs"));
+  compare(artist, other_artist, tr("Artist unavailable or unreliable"), tr("Artist matches"), tr("Similar artist"), tr("Artist differs"));
   if (!Known(album) || !Known(other_album)) flag(Confidence::Uncertain, tr("Album unavailable"));
   else if (album != other_album) flag(Confidence::Uncertain, tr("Album differs"));
   else match.reasons << tr("Album matches");
 
-  if (Versions(title) != Versions(other_title) ||
+  if ((Known(other_title) && Versions(title) != Versions(other_title)) ||
       (Known(album) && Known(other_album) && Versions(album) != Versions(other_album))) {
     flag(Confidence::Rejected, tr("Recording version markers differ"));
   }
@@ -104,7 +107,7 @@ LyricsMatch LyricsMatch::Evaluate(const CollectionLyricsTrack &track, const Reco
     else if (*match.difference > 2) flag(Confidence::Uncertain, tr("Outside the 2-second lookup tolerance"));
     else match.reasons << tr("Duration within 2 seconds");
     if (seconds < 1 || seconds > 3600 || recording.duration > 3600 || recording.duration < 1)
-      flag(Confidence::Uncertain, tr("Duration outside LRCLIB lookup range"));
+      flag(Confidence::Uncertain, tr("Duration outside lookup range"));
   }
   else flag(Confidence::Uncertain, tr("Duration unavailable"));
 
@@ -114,7 +117,7 @@ LyricsMatch LyricsMatch::Evaluate(const CollectionLyricsTrack &track, const Reco
     if (!match.synced) flag(Confidence::Uncertain, tr("Invalid or empty timed lyrics"));
   }
   if (recording.instrumental) {
-    flag(Confidence::Rejected, tr("LRCLIB marks this recording as instrumental"));
+    flag(Confidence::Rejected, tr("Provider marks this recording as instrumental"));
   }
   else if (!match.plain && !match.synced) flag(Confidence::Rejected, tr("No usable lyrics"));
   return match;

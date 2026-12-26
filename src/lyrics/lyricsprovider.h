@@ -82,6 +82,9 @@ class LyricsProvider : public HttpBaseRequest {
   void SearchFinished(const int id, const LyricsSearchResults &results = LyricsSearchResults());
 
  protected:
+  // Public, unauthenticated previews must not populate playback's disk cache.
+  QNetworkReply *CreatePreviewRequest(QNetworkRequest request);
+
   const SharedPtr<NetworkAccessManager> network_;
   const QString name_;
   bool enabled_;

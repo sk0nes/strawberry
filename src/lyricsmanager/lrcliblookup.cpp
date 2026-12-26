@@ -12,6 +12,7 @@
 #include <QtConcurrentRun>
 #include "constants/timeconstants.h"
 #include "lyrics/lrcliblyricsprovider.h"
+#include "lyrics/lyricsproviders.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -54,6 +55,7 @@ Parsed Parse(const QByteArray &bytes, bool alternatives, const CollectionLyricsT
     recording.duration = duration.toDouble();
     recording.instrumental = instrumental.toBool();
     recording.fields = LrcLibLyricsProvider::ReadFields(object);
+    recording.fields.provider = u"LrcLib"_s;
     parsed.matches.append(LyricsMatch::Evaluate(track, recording));
   }
   return parsed;
@@ -61,8 +63,8 @@ Parsed Parse(const QByteArray &bytes, bool alternatives, const CollectionLyricsT
 
 }  // namespace
 
-LrcLibLookup::LrcLibLookup(SharedPtr<NetworkAccessManager> network, QObject *parent)
-    : QObject(parent), network_(std::move(network)) {
+LrcLibLookup::LrcLibLookup(SharedPtr<NetworkAccessManager> network, QObject *parent, SharedPtr<LyricsProviders> providers)
+    : QObject(parent), network_(std::move(network)), providers_(std::move(providers)) {
   fallback_.setSingleShot(true);
   connect(&fallback_, &QTimer::timeout, this, [this]() { Request(true); });
 }
@@ -102,6 +104,10 @@ void LrcLibLookup::Start(const LyricsAvailability::Result &result) {
 }
 
 void LrcLibLookup::Request(bool alternatives) {
+  if (providers_) {
+    auto *provider = providers_->ProviderByName(u"LrcLib"_s);
+    if (!provider || !provider->is_enabled()) return Finish(tr("Provider disabled or unavailable."));
+  }
   LyricsSearchRequest request;
   request.title = track_.title.trimmed();
   request.artist = track_.artist.trimmed();
@@ -140,6 +146,10 @@ void LrcLibLookup::HandleReply(QNetworkReply *reply, bool alternatives) {
   if (status == 404 && !alternatives) {
     fallback_.start(350);
     Q_EMIT Progress(tr("No exact match. Looking for alternatives…"));
+    return;
+  }
+  if (status == 401 || status == 403) {
+    Finish(tr("LRCLIB authentication or access denied."));
     return;
   }
   if (status >= 400) {

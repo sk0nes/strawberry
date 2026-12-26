@@ -39,6 +39,7 @@ class HtmlLyricsProvider : public LyricsProvider {
   Q_OBJECT
 
  public:
+  virtual QNetworkReply *StartSingleSearch(int id, const LyricsSearchRequest &request, bool preview);
   explicit HtmlLyricsProvider(const QString &name, const bool enabled, const QString &start_tag, const QString &end_tag, const QString &lyrics_start, const bool multiple, const SharedPtr<NetworkAccessManager> network, QObject *parent);
 
   static QString ParseLyricsFromHTML(const QString &content, const QRegularExpression &start_tag, const QRegularExpression &end_tag, const QRegularExpression &lyrics_start, const bool multiple, const QList<QRegularExpression> &regex_removes = {});
@@ -50,7 +51,7 @@ class HtmlLyricsProvider : public LyricsProvider {
   // Some sites only serve browsers, while others block clients that claim to be a browser without behaving like one.
   virtual bool UseFakeUserAgent() const { return false; }
 
-  void ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *watcher, const int id, const LyricsSearchRequest &request);
+  void ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *watcher, int id, const LyricsSearchRequest &request, const QString &resolved_title = {});
 
  protected Q_SLOTS:
   virtual void StartSearch(const int id, const LyricsSearchRequest &request) override;

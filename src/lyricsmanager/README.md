@@ -46,9 +46,9 @@ tracks appear only under **All tracks** and **Unavailable**.
 ## Phase 2 — Find Lyrics
 
 Select one available track in the scan results and click **Find Lyrics…**.
-This sends the track's artist, title and, when available, album and duration
-to LRCLIB. Scanning and selecting rows alone never send requests. This
-explicit lookup works independently of the playback provider settings.
+This sends artist and title to the selected sources. LRCLIB also receives
+album and duration when available. Scanning and selecting rows alone never
+send requests. See Phase 3.5 below for provider eligibility and search order.
 A protected or unknown lyrics field, missing artist or title, or a recognized
 placeholder such as “Unknown Artist” disables lookup. The manager checks the
 indexed row again before sending the request.
@@ -68,7 +68,7 @@ The user reported that all 10 interactive Phase 2 checks passed on KDE Plasma
 for LRCLIB lookup, recording comparison and read-only lyrics preview.
 The automated lookup tests use simulated replies and an in-memory collection.
 
-### Requests and errors
+### LRCLIB requests and errors
 
 The manager follows the [LRCLIB API documentation](https://lrclib.net/docs.txt).
 It uses the application's network manager and identifying User-Agent. It
@@ -92,7 +92,7 @@ A 429 pauses further manager lookups for the server's `Retry-After` delay
 plus a small random margin. If the delay is missing or invalid, the manager
 uses 60 seconds plus the margin. It never retries automatically.
 
-### How to read confidence
+### How to read LRCLIB confidence
 
 These labels are conservative review heuristics. They do not estimate a
 probability. The strongest warning determines the final label.
@@ -168,3 +168,91 @@ write and an index update before the manager can offer those destinations.
 ### Phase 3 interactive verification
 
 The user reported that Phase 3 worked normally during interactive testing.
+
+## Phase 3.5 — Choosing a source
+
+**Automatic** starts with LRCLIB when enabled, then follows the remaining
+enabled providers in playback order unless you change **Provider order…**.
+The manager stores its own order and **Prefer synchronized lyrics** under
+`LyricsManager` in the active profile. The source selector starts on Automatic
+in a new window. Reopen the manager and scan again to refresh the provider list
+after changing global settings. Each new provider dispatch checks eligibility.
+
+- If only one field is missing, Automatic looks for that type. If both are
+  missing, the checkbox chooses which type to try first. Plain-only sources
+  are skipped when only synchronized lyrics are missing.
+- The first non-rejected result of the requested type stops Automatic.
+  If the manager has plain text and still wants timed lyrics, it tries only
+  remaining synchronized sources. Other candidates stay available for review.
+- Choose an individual source to limit the lookup to it. **All eligible
+  providers** checks each eligible provider once in sequence for the selected
+  track, even if the first result is suitable. Each contacted service receives
+  the query. LRCLIB can make its own second request as described above.
+- The preview ranks by confidence and preserves provider order for ties.
+  Missing fields show as **Unknown**. Matching text across providers after
+  whitespace normalization is flagged in the reasons. Separate rows retain
+  their attribution. A save always uses fields from one selected candidate.
+  Source names and IDs are preview details and are discarded on close.
+
+### Provider capabilities
+
+This table describes the implementations registered in `Application`.
+Service uptime and external maintenance status were not tested. HTML lookup
+depends on current page structure. An empty parse can look like no results.
+
+| Source | Plain | Timed | Recording evidence | Duration | Lookup | Login | Manager cancellation | Manager support |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| LrcLib (LRCLIB) | Yes | Yes | ID, artist, title, album, instrumental flag when returned | Yes | Exact and up to 20 alternatives | None | Abort reply, stop fallback, discard stale parsing | Enabled if configured |
+| Lyrics.ovh | Yes | No | None | No | Single JSON response | None | Abort reply | Enabled if configured |
+| songlyrics.com | Yes | No | None | No | Single HTML page | None | Abort reply, discard stale parsing | Enabled if configured |
+| elyrics.net | Yes | No | None | No | Single HTML page | None | Abort reply, discard stale parsing | Enabled if configured |
+| letras.mus.br | Yes | No | Resolved page title when supplied | No | Single HTML page with title check | None | Abort reply, discard stale parsing | Enabled if configured |
+| azlyrics.com | Yes | No | None | No | Single HTML page | None | No native per-search abort | Excluded because the parser's page marker explicitly disallows third-party provider use |
+| Genius | Yes | No | Artist and title | No | Multiple hits followed by page requests | OAuth and client credentials | No native per-search abort | Deferred because one search can start concurrent page requests and authentication errors can clear the shared session |
+
+The [LRCLIB limits](https://lrclib.net/docs.txt) vary by client and IP.
+The identified-client allowance is approximately 90 requests per minute
+and can change. Other adapters have no verified numerical quota in the
+repository. The manager sends one request at a time, observes HTTP 429 per
+source and does not retry that source automatically. The additional providers
+use a 15-second deadline, a 4 MiB incoming data guard and no HTTP disk cache.
+HTML parsing shares Strawberry's 6,000-character result limit.
+
+### Matching, cancellation and playback
+
+`LyricsLookup` uses the application registry and unique search IDs. It owns
+the sequence, delegates to `LrcLibLookup` or the existing single-request
+provider and observes only the relevant reply. Playback continues to use
+`LyricsFetcher` and its independent provider ordering and timeouts. Cancelling
+invalidates pending transitions and disconnects the active result handler.
+Scanning, local import and saving do not trigger a provider search.
+
+Only returned evidence is compared. A plain-text source without artist,
+title, album or duration cannot verify the recording. Such results are
+**Uncertain** and require confirmation. A conflicting returned title or
+version can still cause rejection with no artist. LRCLIB retains its stricter
+artist and title requirements. Matching text never increases confidence.
+
+### Local review
+
+Select an eligible track with a missing field and choose **Import lyrics**.
+Open a TXT or LRC file (up to 1 MiB) or paste plain or timestamped text.
+The shared editor validation checks encoding, control characters and LRC
+syntax. The manager also requires meaningful timed lines. These sources have
+no recording evidence, so they require confirmation. The same database
+transaction and protection rules apply. No import writes back to the source.
+
+### Phase 3.5 verification and remaining limitations
+
+The user manually verified provider selection, matching and preview. This
+testing partially verified live provider compatibility. Coverage did not
+extend to every supported provider.
+
+Automated tests covered database persistence and local import with temporary
+collections and disposable files. Dedicated manual checks for those workflows
+and a full interactive regression pass remain deferred. The regression suites
+use mocked provider replies, so they cannot establish current site availability
+or detect changes to live HTML pages.
+
+LRCLIB is the only supported online source for synchronized lyrics. Saves
+remain database-only, and the database does not retain provider attribution.

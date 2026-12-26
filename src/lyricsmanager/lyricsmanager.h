@@ -6,6 +6,9 @@
 
 class CollectionBackend;
 class LyricsScanner;
+class LyricsProviders;
+class QComboBox;
+class QCheckBox;
 class LyricsPreview;
 class NetworkAccessManager;
 class LyricsManagerModel;
@@ -20,7 +23,8 @@ class LyricsManager : public QDialog {
   Q_OBJECT
 
  public:
-  explicit LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<NetworkAccessManager> network, QWidget *parent = nullptr);
+  explicit LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<NetworkAccessManager> network, QWidget *parent = nullptr,
+                         SharedPtr<LyricsProviders> providers = {});
 
  Q_SIGNALS:
   void EditLyrics(const Song &song);
@@ -29,9 +33,12 @@ class LyricsManager : public QDialog {
   void hideEvent(QHideEvent *event) override;
 
  private:
+  void RefreshSources();
+  void EditPriority();
   void UpdateSummary();
   void UpdateSelection();
   void EditSelected();
+  void Import(bool paste, bool synced);
 
   LyricsScanner *scanner_;
   LyricsManagerModel *model_;
@@ -44,5 +51,9 @@ class LyricsManager : public QDialog {
   QPushButton *edit_;
   QPushButton *cancel_;
   QPushButton *find_;
+  QPushButton *import_;
   LyricsPreview *preview_;
+  QComboBox *source_;
+  QCheckBox *prefer_synced_;
+  QStringList priority_;
 };

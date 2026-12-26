@@ -8,14 +8,15 @@
 #include "lyricsmatch.h"
 
 class NetworkAccessManager;
+class LyricsProviders;
 class QNetworkReply;
 
-// One preview at a time, independent of provider settings and playback.
+// One preview at a time, with a separate rate-limit timer from playback.
 class LrcLibLookup : public QObject {
   Q_OBJECT
 
  public:
-  explicit LrcLibLookup(SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr);
+  explicit LrcLibLookup(SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr, SharedPtr<LyricsProviders> providers = {});
   ~LrcLibLookup() override;
 
   void Start(const LyricsAvailability::Result &result);
@@ -31,6 +32,7 @@ class LrcLibLookup : public QObject {
   void Finish(const QString &error = {});
 
   SharedPtr<NetworkAccessManager> network_;
+  SharedPtr<LyricsProviders> providers_;
   QPointer<QNetworkReply> reply_;
   QTimer fallback_;
   QDeadlineTimer retry_after_;

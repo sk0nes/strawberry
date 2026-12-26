@@ -35,3 +35,13 @@ bool LyricsProvider::StartSearchAsync(const int id, const LyricsSearchRequest &r
   return true;
 
 }
+
+QNetworkReply *LyricsProvider::CreatePreviewRequest(QNetworkRequest request) {
+  request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+  request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+  request.setTransferTimeout(15000);
+  QNetworkReply *reply = network_->get(request);
+  QObject::connect(reply, &QNetworkReply::sslErrors, this, &HttpBaseRequest::HandleSSLErrors);
+  replies_ << reply;
+  return reply;
+}

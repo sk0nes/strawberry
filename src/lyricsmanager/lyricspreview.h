@@ -2,7 +2,7 @@
 #pragma once
 
 #include <QDialog>
-#include "lrcliblookup.h"
+#include "lyricslookup.h"
 
 class LyricsScanner;
 class QCheckBox;
@@ -16,8 +16,10 @@ class LyricsPreview : public QDialog {
   Q_OBJECT
 
  public:
-  LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScanner *scanner, QWidget *parent);
-  void Open(const LyricsAvailability::Result &selection);
+  LyricsPreview(SharedPtr<NetworkAccessManager> network, LyricsScanner *scanner, QWidget *parent, SharedPtr<LyricsProviders> providers = {});
+  void Open(const LyricsAvailability::Result &selection, const LyricsLookup::Options &options = {},
+            const std::optional<LyricsSearchResult> &local = {});
+  QList<LyricsLookup::Source> Sources(const QStringList &priority) const { return lookup_->Sources(priority); }
 
  Q_SIGNALS:
   void SaveFeedback(const QString &message);
@@ -38,7 +40,7 @@ class LyricsPreview : public QDialog {
   QPushButton *save_;
   bool saving_ = false;
 
-  LrcLibLookup *lookup_;
+  LyricsLookup *lookup_;
   LyricsScanner *scanner_;
   QLabel *track_;
   QLabel *status_;

@@ -34,6 +34,7 @@ class LetrasLyricsProvider : public HtmlLyricsProvider {
   Q_OBJECT
 
  public:
+  QNetworkReply *StartSingleSearch(int id, const LyricsSearchRequest &request, bool preview) override;
   explicit LetrasLyricsProvider(const SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr);
 
   // Returns the title of the track of the page, which can be a different track than requested, or a null string when the page doesn't have it.
@@ -49,11 +50,8 @@ class LetrasLyricsProvider : public HtmlLyricsProvider {
   // letras.mus.br only serves a browser, StartSearch() sends the browser user agent together with the other headers a browser sends.
   bool UseFakeUserAgent() const override { return true; }
 
- protected Q_SLOTS:
-  void StartSearch(const int id, const LyricsSearchRequest &request) override;
-  void HandleLyricsReply(QNetworkReply *reply, const int id, const LyricsSearchRequest &request) override;
-
  private:
+  void HandlePageReply(QNetworkReply *reply, int id, const LyricsSearchRequest &request, bool preview);
   static QString StringFixup(const QString &text);
 };
 

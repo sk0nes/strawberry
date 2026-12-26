@@ -24,7 +24,12 @@
 #include "constants/timeconstants.h"
 #include "core/memorydatabase.h"
 #include "core/networkaccessmanager.h"
+#include "lyrics/letraslyricsprovider.h"
+#include "lyrics/locallyrics.h"
 #include "lyrics/lrcliblyricsprovider.h"
+#include "lyrics/lyricsproviders.h"
+#include "lyrics/ovhlyricsprovider.h"
+#include "lyrics/songlyricscomlyricsprovider.h"
 #include "lyricsmanager/lyricsmanager.h"
 #include "lyricsmanager/lyricspreview.h"
 #include "lyricsmanager/lyricsscanner.h"
@@ -399,6 +404,8 @@ class LyricsSaveTest : public ::testing::Test {
   SharedPtr<CollectionBackend> backend;
   LyricsPersistence::Request request;
 
+  void TearDown() override { if (database) database->Close(); }
+
   void Connect() {
     database = std::make_shared<Database>(nullptr, nullptr, dir.filePath(u"test.db"_s));
     backend = std::make_shared<CollectionBackend>();
@@ -662,6 +669,306 @@ TEST_F(LyricsSaveTest, PreviewConfirmationAndFilteredRefresh) {
   EXPECT_TRUE(backend->GetSongById(1).lyrics().isEmpty());
   EXPECT_EQ(request.recording.fields.synced_lyrics, backend->GetSongById(1).synced_lyrics());
   EXPECT_FALSE(preview->isVisible());
+}
+
+class MultiProviderTest : public ::testing::Test {
+ protected:
+  SharedPtr<Network> network = std::make_shared<Network>();
+  SharedPtr<LyricsProviders> providers = std::make_shared<LyricsProviders>();
+  LyricsLookup lookup{network, providers};
+  LyricsLookup::Options options;
+  QList<LyricsMatch> matches;
+  QString report;
+  QSignalSpy done{&lookup, &LyricsLookup::Finished};
+
+  void SetUp() override {
+    providers->AddProvider(new OVHLyricsProvider(network));
+    providers->AddProvider(new LrcLibLyricsProvider(network));
+    providers->AddProvider(new SongLyricsComLyricsProvider(network));
+    QObject::connect(&lookup, &LyricsLookup::Finished, &lookup, [this](const auto &results, const QString &summary) {
+      matches = results;
+      report = summary;
+    });
+  }
+
+  bool Finished() { return !done.isEmpty() || done.wait(3000); }
+  bool Requests(int count) { return QTest::qWaitFor([&]() { return network->requests.size() == count; }, 3000); }
+  void Plain() { network->current->Complete(200, R"({"lyrics":"テスト"})"); }
+};
+
+TEST_F(MultiProviderTest, ExplicitPlainOnlyHasNoFabricatedEvidence) {
+  options.provider = u"Lyrics.ovh"_s;
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  EXPECT_EQ(u"api.lyrics.ovh"_s, network->current->url().host());
+  EXPECT_FALSE(network->requests.first().attribute(QNetworkRequest::CacheSaveControlAttribute).toBool());
+  Plain();
+  ASSERT_TRUE(Finished());
+  ASSERT_EQ(1, matches.size());
+  const auto &m = matches.first();
+  EXPECT_EQ(Confidence::Uncertain, m.confidence);
+  EXPECT_TRUE(m.plain && !m.synced);
+  EXPECT_EQ(options.provider, m.recording.fields.provider);
+  EXPECT_TRUE(m.recording.fields.artist.isEmpty() && m.recording.fields.title.isEmpty());
+  EXPECT_FALSE(m.difference.has_value());
+  auto recording = m.recording;
+  recording.fields.title = u"Other (Live)"_s;
+  EXPECT_EQ(Confidence::Rejected, LyricsMatch::Evaluate(Selection().track, recording).confidence);
+  EXPECT_EQ(1, network->requests.size());
+}
+
+TEST_F(MultiProviderTest, DefaultExactStopsAndMissingPlainFallsBack) {
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  EXPECT_EQ(u"lrclib.net"_s, network->current->url().host());
+  network->current->Complete(200, QJsonDocument(Record()).toJson());
+  ASSERT_TRUE(Finished());
+  ASSERT_EQ(1, matches.size());
+  EXPECT_EQ(u"LrcLib"_s, matches.first().recording.fields.provider);
+  EXPECT_EQ(1, network->requests.size());
+  done.clear();
+  auto selection = Selection();
+  selection.synced = LyricsAvailability::State::Present;
+  selection.track.synced_storage = Song::StorageType::Database;
+  lookup.Start(selection, options);
+  auto synced = Record();
+  synced["plainLyrics"_L1] = QJsonValue::Null;
+  network->current->Complete(200, QJsonDocument(synced).toJson());
+  ASSERT_TRUE(Requests(3));
+  Plain();
+  ASSERT_TRUE(Finished());
+  EXPECT_EQ(2, matches.size());
+  EXPECT_EQ(3, network->requests.size());
+}
+
+TEST_F(MultiProviderTest, PrioritySyncedPreferenceAndDuplicateAttribution) {
+  options.priority = {u"Lyrics.ovh"_s, u"Lyrics.ovh"_s};
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  Plain();
+  ASSERT_TRUE(Requests(2));
+  network->current->Complete(200, QJsonDocument(Record()).toJson());
+  ASSERT_TRUE(Finished());
+  ASSERT_EQ(2, matches.size());
+  EXPECT_EQ(Confidence::High, matches.first().confidence);
+  EXPECT_TRUE(matches.first().reasons.join(u' ').contains(u"Lyrics.ovh"_s));
+  EXPECT_EQ(u"Lyrics.ovh"_s, matches.last().recording.fields.provider);
+  done.clear();
+  options.prefer_synced = false;
+  lookup.Start(Selection(), options);
+  Plain();
+  ASSERT_TRUE(Finished());
+  EXPECT_EQ(3, network->requests.size());
+  EXPECT_EQ(1, matches.size());
+}
+
+TEST_F(MultiProviderTest, AllUsesNativeHtmlAndSkipsDisabled) {
+  options.all = true;
+  providers->ProviderByName(u"Lyrics.ovh"_s)->set_enabled(false);
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  network->current->Complete(200, QJsonDocument(Record()).toJson());
+  ASSERT_TRUE(Requests(2));
+  EXPECT_EQ(u"www.songlyrics.com"_s, network->current->url().host());
+  network->current->Complete(200, R"(<div id="songLyricsDiv" class="lyrics">Test<br>line</div>)");
+  ASSERT_TRUE(Finished());
+  ASSERT_EQ(2, matches.size());
+  EXPECT_EQ(u"songlyrics.com"_s, matches.last().recording.fields.provider);
+  EXPECT_EQ(u"Test\nline"_s, matches.last().recording.fields.lyrics);
+  EXPECT_FALSE(providers->ProviderByName(u"Lyrics.ovh"_s)->is_enabled());
+}
+
+TEST_F(MultiProviderTest, UnsupportedAndDisabledNeverIssueRequests) {
+  auto *lrclib = providers->ProviderByName(u"LrcLib"_s);
+  lrclib->set_enabled(false);
+  options.provider = lrclib->name();
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Finished());
+  EXPECT_TRUE(report.contains(u"disabled"_s));
+  options.provider.clear();
+  auto selection = Selection();
+  selection.plain = LyricsAvailability::State::Present;
+  lookup.Start(selection, options);
+  EXPECT_TRUE(report.contains(u"No enabled"_s));
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  EXPECT_EQ(u"api.lyrics.ovh"_s, network->current->url().host());
+  EXPECT_FALSE(lrclib->is_enabled());
+  lookup.Cancel();
+}
+
+TEST_F(MultiProviderTest, NetworkAccessAndRateFailuresAreScoped) {
+  options.provider = u"Lyrics.ovh"_s;
+  lookup.Start(Selection(), options);
+  network->current->Complete(401, {}, QNetworkReply::AuthenticationRequiredError);
+  EXPECT_TRUE(report.contains(u"Authentication"_s));
+  lookup.Start(Selection(), options);
+  network->current->Complete(0, {}, QNetworkReply::HostNotFoundError);
+  EXPECT_TRUE(report.contains(u"Network"_s));
+  lookup.Start(Selection(), options);
+  network->current->Complete(404, {}, QNetworkReply::ContentNotFoundError);
+  EXPECT_TRUE(report.contains(u"No results"_s));
+  lookup.Start(Selection(), options);
+  network->current->Complete(429, {});
+  EXPECT_TRUE(report.contains(u"Rate limited"_s));
+  lookup.Start(Selection(), options);
+  EXPECT_EQ(4, network->requests.size());
+  options.provider.clear();
+  options.priority = {u"Lyrics.ovh"_s};
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(5));
+  EXPECT_EQ(u"lrclib.net"_s, network->current->url().host());
+}
+
+TEST_F(MultiProviderTest, CancelDuringTransitionAndIgnoreStaleReply) {
+  options.priority = {u"Lyrics.ovh"_s};
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  network->current->Complete(503, {});
+  lookup.Cancel();
+  QCoreApplication::processEvents();
+  EXPECT_EQ(1, network->requests.size());
+  options.provider = u"Lyrics.ovh"_s;
+  lookup.Start(Selection(), options);
+  auto *old = network->current.data();
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(old->aborted);
+  old->Complete(200, R"({"lyrics":"old"})");
+  EXPECT_TRUE(done.isEmpty());
+  Plain();
+  ASSERT_TRUE(Finished());
+  ASSERT_EQ(1, matches.size());
+  EXPECT_EQ(u"テスト"_s, matches.first().recording.fields.lyrics);
+}
+
+TEST_F(LyricsSaveTest, NativeProviderPreviewRequiresConfirmationAndSavesOnlyText) {
+  auto network = std::make_shared<Network>();
+  auto providers = std::make_shared<LyricsProviders>();
+  providers->AddProvider(new OVHLyricsProvider(network));
+  LyricsScanner scanner(backend);
+  LyricsPreview preview(network, &scanner, nullptr, providers);
+  preview.Open(LyricsAvailability::Classify(request.expected));
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return network->current != nullptr; }));
+  network->current->Complete(200, R"({"lyrics":"テスト"})");
+  auto *table = preview.findChild<QTreeWidget*>();
+  ASSERT_EQ(1, table->topLevelItemCount());
+  EXPECT_EQ(u"Lyrics.ovh"_s, table->topLevelItem(0)->text(9));
+  EXPECT_EQ(u"Uncertain"_s, table->topLevelItem(0)->text(0));
+  request.recording = LyricsMatch::Recording();
+  request.recording.fields.provider = u"Lyrics.ovh"_s;
+  request.recording.fields.lyrics = u"テスト"_s;
+  request.synced = false;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.confirmed_uncertain = true;
+  EXPECT_EQ(Status::Saved, Save());
+  EXPECT_EQ(Status::Conflict, Save());
+  EXPECT_TRUE(backend->GetSongById(1).synced_lyrics().isEmpty());
+}
+
+TEST_F(MultiProviderTest, LetrasVersionEvidenceWithoutArtist) {
+  providers->AddProvider(new LetrasLyricsProvider(network));
+  options.provider = u"letras.mus.br"_s;
+  auto selection = Selection();
+  selection.track.title = u"Example"_s;
+  lookup.Start(selection, options);
+  ASSERT_TRUE(Requests(1));
+  network->current->Complete(200, R"html(<script>{"track_name":"Example (Live)"}</script><div class="lyric-original">text</div>)html");
+  ASSERT_TRUE(Finished());
+  ASSERT_EQ(1, matches.size());
+  EXPECT_EQ(u"Example (Live)"_s, matches.first().recording.fields.title);
+  EXPECT_EQ(Confidence::Rejected, matches.first().confidence);
+}
+
+TEST_F(MultiProviderTest, AuthenticationIsCheckedBeforeDispatch) {
+  class RequiresLogin : public OVHLyricsProvider {
+   public:
+    using OVHLyricsProvider::OVHLyricsProvider;
+    bool authentication_required() const override { return true; }
+  };
+  auto isolated = std::make_shared<LyricsProviders>();
+  isolated->AddProvider(new RequiresLogin(network));
+  LyricsLookup restricted(network, isolated);
+  QSignalSpy results(&restricted, &LyricsLookup::Finished);
+  options.provider = u"Lyrics.ovh"_s;
+  restricted.Start(Selection(), options);
+  ASSERT_EQ(1, results.size());
+  EXPECT_TRUE(results.first().last().toString().contains(u"Authentication"_s));
+  EXPECT_TRUE(network->requests.isEmpty());
+}
+
+TEST_F(LyricsSaveTest, LocalImportAndPasteAreOfflineAndReviewed) {
+  QFile file(dir.filePath(u"import.lrc"_s));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  file.write(u"[00:01]日本語\r\n"_s.toUtf8());
+  file.close();
+  const auto imported = LocalLyrics::Read(file.fileName(), true);
+  ASSERT_TRUE(imported.error.isEmpty());
+  EXPECT_EQ(u"[00:01]日本語\n"_s, imported.text);
+  EXPECT_FALSE(LocalLyrics::Read(file.fileName(), false).error.isEmpty());
+  EXPECT_FALSE(LocalLyrics::Validate(u"bad"_s, true).error.isEmpty());
+  EXPECT_FALSE(LocalLyrics::Validate(u" "_s, false).error.isEmpty());
+  EXPECT_EQ(u"Plain\ntext"_s, LocalLyrics::Validate(u"Plain\rtext"_s, false).text);
+  auto network = std::make_shared<Network>();
+  LyricsScanner scanner(backend);
+  LyricsPreview preview(network, &scanner, nullptr);
+  LyricsSearchResult fields;
+  fields.provider = u"Local LRC"_s;
+  fields.synced_lyrics = imported.text;
+  preview.Open(LyricsAvailability::Classify(request.expected), {}, fields);
+  auto *table = preview.findChild<QTreeWidget*>();
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return table->topLevelItemCount() == 1; }));
+  EXPECT_EQ(u"Uncertain"_s, table->topLevelItem(0)->text(0));
+  EXPECT_EQ(fields.provider, table->topLevelItem(0)->text(9));
+  EXPECT_TRUE(network->requests.isEmpty());
+  EXPECT_EQ(request.expected, backend->ReadLyricsPage(0, 0, {1}).entries.first());
+  request.recording = LyricsMatch::Recording();
+  request.recording.fields = fields;
+  request.plain = false;
+  EXPECT_EQ(Status::Skipped, Save());
+  request.confirmed_uncertain = true;
+  EXPECT_EQ(Status::Saved, Save());
+  EXPECT_EQ(imported.text, backend->GetSongById(1).synced_lyrics());
+}
+
+TEST_F(MultiProviderTest, DisabledDuringExactFallback) {
+  options.provider = u"LrcLib"_s;
+  lookup.Start(Selection(), options);
+  ASSERT_TRUE(Requests(1));
+  network->current->Complete(404, {});
+  providers->ProviderByName(options.provider)->set_enabled(false);
+  ASSERT_TRUE(Finished());
+  EXPECT_EQ(1, network->requests.size());
+  EXPECT_TRUE(report.contains(u"disabled"_s));
+}
+
+TEST_F(LyricsSaveTest, SourceSelectorRestrictsDispatchAndScanRemainsOffline) {
+  auto network = std::make_shared<Network>();
+  auto providers = std::make_shared<LyricsProviders>();
+  providers->AddProvider(new LrcLibLyricsProvider(network));
+  providers->AddProvider(new OVHLyricsProvider(network));
+  LyricsManager manager(backend, network, nullptr, providers);
+  manager.show();
+  auto *scanner = manager.findChild<LyricsScanner*>();
+  auto *source = manager.findChild<QComboBox*>(u"lyricsSource"_s);
+  auto *table = manager.findChild<QTableView*>();
+  ASSERT_TRUE(scanner && source && table);
+  QSignalSpy done(scanner, &LyricsScanner::Finished);
+  scanner->Start();
+  ASSERT_TRUE(done.wait());
+  table->selectRow(0);
+  EXPECT_EQ(0, source->currentIndex());
+  const int ovh = source->findData(u"Lyrics.ovh"_s);
+  ASSERT_GT(ovh, 1);
+  source->setCurrentIndex(ovh);
+  EXPECT_TRUE(network->requests.isEmpty());
+  for (auto *button : manager.findChildren<QPushButton*>()) {
+    if (button->text().startsWith(u"Find Lyrics"_s)) button->click();
+  }
+  ASSERT_TRUE(QTest::qWaitFor([&]() { return !network->requests.isEmpty(); }));
+  EXPECT_EQ(u"api.lyrics.ovh"_s, network->current->url().host());
+  network->current->Complete(404, {});
+  QCoreApplication::processEvents();
+  EXPECT_EQ(1, network->requests.size());
 }
 
 }  // namespace

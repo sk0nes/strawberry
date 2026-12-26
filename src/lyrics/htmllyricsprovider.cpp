@@ -50,18 +50,22 @@ HtmlLyricsProvider::HtmlLyricsProvider(const QString &name, const bool enabled, 
       lyrics_start_re_(lyrics_start) {}
 
 void HtmlLyricsProvider::StartSearch(const int id, const LyricsSearchRequest &request) {
+  StartSingleSearch(id, request, false);
+}
+
+QNetworkReply *HtmlLyricsProvider::StartSingleSearch(const int id, const LyricsSearchRequest &request, bool preview) {
 
   if (request.artist.isEmpty() || request.title.isEmpty()) {
     Q_EMIT SearchFinished(id);
-    return;
+    return nullptr;
   }
 
   const QUrl url = Url(request);
-  QNetworkReply *reply = CreateGetRequest(url, UseFakeUserAgent());
+  QNetworkReply *reply = preview ? CreatePreviewRequest(QNetworkRequest(url)) : CreateGetRequest(url, UseFakeUserAgent());
   QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, id, request]() { HandleLyricsReply(reply, id, request); });
 
   qLog(Debug) << name_ << "Sending request for" << url;
-
+  return reply;
 }
 
 void HtmlLyricsProvider::HandleLyricsReply(QNetworkReply *reply, const int id, const LyricsSearchRequest &request) {
@@ -192,7 +196,7 @@ QString HtmlLyricsProvider::ParseLyricsFromHTML(const QString &content, const QR
 
 }
 
-void HtmlLyricsProvider::ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *watcher, const int id, const LyricsSearchRequest &request) {
+void HtmlLyricsProvider::ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *watcher, int id, const LyricsSearchRequest &request, const QString &resolved_title) {
 
   watcher->deleteLater();
   const QString lyrics = watcher->result();
@@ -202,7 +206,9 @@ void HtmlLyricsProvider::ParseLyricsFromHTMLFinished(QFutureWatcher<QString> *wa
   }
   else {
     qLog(Debug) << name_ << "Got lyrics for" << request.artist << request.album << request.title;
-    results << LyricsSearchResult(lyrics);
+    LyricsSearchResult result(lyrics);
+    result.title = resolved_title;
+    results << result;
   }
   Q_EMIT SearchFinished(id, results);
 

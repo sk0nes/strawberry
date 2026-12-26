@@ -370,7 +370,7 @@ MainWindow::MainWindow(Application *app,
       queue_view_(new QueueView(this)),
       settings_dialog_(std::bind(&MainWindow::CreateSettingsDialog, this)),
       lyrics_manager_([this, app]() {
-        auto *manager = new LyricsManager(app->collection_backend(), app->network(), this);
+        auto *manager = new LyricsManager(app->collection_backend(), app->network(), this, app->lyrics_providers());
         QObject::connect(manager, &LyricsManager::EditLyrics, this, [this](const Song &song) {
           if (lyrics_editor_ && lyrics_editor_->isVisible()) {
             lyrics_editor_->raise();

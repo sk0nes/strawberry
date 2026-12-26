@@ -769,6 +769,7 @@ set(SOURCES
   src/lyricsmanager/lyricsmatch.cpp
   src/lyricsmanager/lyricspersistence.cpp
   src/lyricsmanager/lrcliblookup.cpp
+  src/lyricsmanager/lyricslookup.cpp
   src/lyricsmanager/lyricspreview.cpp
   src/lyricsmanager/lyricsscanner.cpp
   src/lyricsmanager/lyricsmanager.cpp
@@ -803,6 +804,7 @@ set(SOURCES
   src/lyrics/lyricsprovider.cpp
   src/lyrics/lyricssearchrequest.h
   src/lyrics/lyricssearchresult.h
+  src/lyrics/locallyrics.cpp
   src/lyrics/lyricsfetcher.cpp
   src/lyrics/lyricsromanizer.cpp
   src/lyrics/lyricsfetchersearch.cpp
@@ -1099,6 +1101,7 @@ set(HEADERS
 
   src/lyricsmanager/lyricsmanager.h
   src/lyricsmanager/lrcliblookup.h
+  src/lyricsmanager/lyricslookup.h
   src/lyricsmanager/lyricspreview.h
   src/lyricsmanager/lyricsscanner.h
 

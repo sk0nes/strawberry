@@ -77,6 +77,7 @@
 #include "widgets/checkbox.h"
 #include "widgets/ratingbox.h"
 #include "collection/collectionbackend.h"
+#include "lyrics/locallyrics.h"
 #include "lyrics/lyricsfetcher.h"
 #include "lyrics/lyricsprovider.h"
 #include "lyricssearchdialog.h"
@@ -1052,54 +1053,12 @@ void SongEditor::ImportLyrics(LyricsTab *tab) {
   const QString filename = QFileDialog::getOpenFileName(this, tr("Import lyrics"), path.isEmpty() ? QString() : QFileInfo(path).absolutePath(), filter);
   if (filename.isEmpty() || !same_song()) return;
 
-  const QString title = tr("Could not import lyrics");
-  const QFileInfo info(filename);
-  if (info.suffix().compare(synced ? "lrc"_L1 : "txt"_L1, Qt::CaseInsensitive) != 0) {
-    QMessageBox::warning(this, title, synced ? tr("Select an LRC file (.lrc).") : tr("Select a text file (.txt)."));
+  const auto imported = LocalLyrics::Read(filename, synced);
+  if (!imported.error.isEmpty()) {
+    QMessageBox::warning(this, tr("Could not import lyrics"), imported.error);
     return;
   }
-
-  QFile file(filename);
-  if (!info.isFile() || !file.open(QIODevice::ReadOnly)) {
-    QMessageBox::warning(this, title, tr("Could not open %1 for reading.").arg(filename));
-    return;
-  }
-
-  // Use the same limit as the collection watcher, even if the file grows during the read.
-  constexpr qint64 kMaxLyricsFileSize = 1024 * 1024;
-  const QByteArray bytes = file.read(kMaxLyricsFileSize + 1);
-  if (file.error() != QFile::NoError) {
-    QMessageBox::warning(this, title, tr("Could not read %1.").arg(filename));
-    return;
-  }
-  file.close();
-  if (bytes.size() > kMaxLyricsFileSize) {
-    QMessageBox::warning(this, title, tr("The lyrics file is larger than 1 MiB."));
-    return;
-  }
-
-  QString lyrics = Utilities::TextFromData(bytes);
-  lyrics.replace(u"\r\n"_s, u"\n"_s).replace(u'\r', u'\n');
-  if (lyrics.trimmed().isEmpty()) {
-    QMessageBox::warning(this, title, tr("The lyrics file is empty."));
-    return;
-  }
-  const auto invalid_character = [](const QChar c) {
-    return c == QChar::ReplacementCharacter || (c.category() == QChar::Other_Control && c != u'\n' && c != u'\t');
-  };
-  if (std::any_of(lyrics.cbegin(), lyrics.cend(), invalid_character)) {
-    QMessageBox::warning(this, title, tr("The file contains invalid text."));
-    return;
-  }
-  // LRC files are saved as UTF-8, which can be larger than the source encoding.
-  if (synced && lyrics.toUtf8().size() > kMaxLyricsFileSize) {
-    QMessageBox::warning(this, title, tr("The synchronized lyrics exceed 1 MiB when encoded as UTF-8."));
-    return;
-  }
-  if (synced && !Utilities::ParseLRC(lyrics).has_value()) {
-    QMessageBox::warning(this, title, tr("Invalid LRC file. Lyric lines must start with a timestamp, for example [01:23.45]."));
-    return;
-  }
+  const QString &lyrics = imported.text;
 
   // A fetch may have filled the field while the file dialog was open.
   const QString field_id = tab->field_id();

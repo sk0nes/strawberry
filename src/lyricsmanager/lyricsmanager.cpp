@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lyricsmanager.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QStandardItemModel>
 #include <QTableView>
 #include <QVBoxLayout>
 
 #include "core/iconloader.h"
+#include "core/settings.h"
+#include "lyrics/locallyrics.h"
 #include "lyricsmanagermodel.h"
 #include "lyricsscanner.h"
 #include "lyricspreview.h"
 
 using namespace Qt::Literals::StringLiterals;
 
-LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<NetworkAccessManager> network, QWidget *parent)
+LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<NetworkAccessManager> network, QWidget *parent,
+                             SharedPtr<LyricsProviders> providers)
     : QDialog(parent),
       scanner_(new LyricsScanner(std::move(backend), this)),
       model_(new LyricsManagerModel(this)),
@@ -31,7 +41,8 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<Net
       edit_(new QPushButton(tr("Edit Lyrics…"), this)),
       cancel_(new QPushButton(tr("Cancel"), this)),
       find_(new QPushButton(tr("Find Lyrics…"), this)),
-      preview_(new LyricsPreview(std::move(network), scanner_, this)) {
+      import_(new QPushButton(tr("Import lyrics"), this)),
+      preview_(new LyricsPreview(std::move(network), scanner_, this, std::move(providers))) {
 
   setWindowTitle(tr("Lyrics Manager"));
   setWindowIcon(IconLoader::Load(u"view-media-lyrics"_s));
@@ -105,7 +116,38 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<Net
     feedback->show();
   });
   connect(scanner_, &LyricsScanner::Reset, feedback, &QLabel::hide);
+  auto *sources = new QHBoxLayout;
+  source_ = new QComboBox(this);
+  source_->setObjectName(u"lyricsSource"_s);
+  prefer_synced_ = new QCheckBox(tr("Prefer synchronized lyrics"), this);
+  auto *order = new QPushButton(tr("Provider order…"), this);
+  Settings settings;
+  priority_ = settings.value(u"LyricsManager/priority"_s).toStringList();
+  prefer_synced_->setChecked(settings.value(u"LyricsManager/prefer_synced"_s, true).toBool());
+  sources->addWidget(new QLabel(tr("Find lyrics with"), this));
+  sources->addWidget(source_);
+  sources->addWidget(order);
+  sources->addWidget(prefer_synced_);
+  sources->addStretch();
+  layout->addLayout(sources);
+  connect(order, &QPushButton::clicked, this, &LyricsManager::EditPriority);
+  connect(prefer_synced_, &QCheckBox::toggled, this, [](bool checked) {
+    Settings().setValue(u"LyricsManager/prefer_synced"_s, checked);
+  });
+  connect(source_, &QComboBox::currentIndexChanged, this, [this](int index) {
+    prefer_synced_->setEnabled(index == 0);
+  });
+  RefreshSources();
+  connect(scanner_, &LyricsScanner::Reset, this, &LyricsManager::RefreshSources);
+  edit_->setToolTip(tr("Open the lyrics editor to import a TXT or LRC file or paste lyrics."));
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+  auto *imports = new QMenu(import_);
+  imports->addAction(tr("Open TXT file…"), this, [this]() { Import(false, false); });
+  imports->addAction(tr("Open LRC file…"), this, [this]() { Import(false, true); });
+  imports->addAction(tr("Paste plain lyrics…"), this, [this]() { Import(true, false); });
+  imports->addAction(tr("Paste synchronized lyrics…"), this, [this]() { Import(true, true); });
+  import_->setMenu(imports);
+  buttons->addButton(import_, QDialogButtonBox::ActionRole);
   buttons->addButton(find_, QDialogButtonBox::ActionRole);
   buttons->addButton(edit_, QDialogButtonBox::ActionRole);
   layout->addWidget(buttons);
@@ -167,7 +209,13 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<Net
   });
   connect(find_, &QPushButton::clicked, this, [this]() {
     const auto rows = table_->selectionModel()->selectedRows();
-    if (rows.size() == 1) preview_->Open(model_->Row(filter_->mapToSource(rows.first()).row()));
+    if (rows.size() != 1) return;
+    LyricsLookup::Options options;
+    options.priority = priority_;
+    options.prefer_synced = prefer_synced_->isChecked();
+    options.all = source_->currentIndex() == 1;
+    if (source_->currentIndex() > 1) options.provider = source_->currentData().toString();
+    preview_->Open(model_->Row(filter_->mapToSource(rows.first()).row()), options);
   });
   connect(edit_, &QPushButton::clicked, this, &LyricsManager::EditSelected);
   connect(table_, &QTableView::doubleClicked, this, &LyricsManager::EditSelected);
@@ -180,6 +228,54 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<Net
   });
   UpdateSummary();
 
+}
+
+void LyricsManager::RefreshSources() {
+  const auto previous = source_->currentData();
+  source_->clear();
+  source_->addItem(tr("Automatic"), u""_s);
+  source_->addItem(tr("All eligible providers"), u"*"_s);
+  auto *model = qobject_cast<QStandardItemModel*>(source_->model());
+  for (const auto &source : preview_->Sources(priority_)) {
+    const auto description = source.unavailable.isEmpty()
+        ? (source.synced ? tr("Plain and synchronized") : tr("Plain only")) : source.unavailable;
+    source_->addItem(tr("%1 — %2").arg(source.name, description), source.name);
+    model->item(source_->count() - 1)->setEnabled(source.unavailable.isEmpty());
+  }
+  const int index = source_->findData(previous);
+  if (index >= 0) source_->setCurrentIndex(index);
+}
+
+void LyricsManager::EditPriority() {
+  QDialog dialog(this);
+  dialog.setWindowTitle(tr("Lyrics Manager provider order"));
+  auto *layout = new QVBoxLayout(&dialog);
+  layout->addWidget(new QLabel(tr("Automatic search follows this order. Playback settings stay unchanged."), &dialog));
+  auto *list = new QListWidget(&dialog);
+  for (const auto &source : preview_->Sources(priority_)) {
+    list->addItem(source.name);
+    if (!source.unavailable.isEmpty()) list->item(list->count() - 1)->setToolTip(source.unavailable);
+  }
+  list->setCurrentRow(0);
+  layout->addWidget(list);
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  for (int delta : {-1, 1}) {
+    auto *move = buttons->addButton(delta < 0 ? tr("Move up") : tr("Move down"), QDialogButtonBox::ActionRole);
+    connect(move, &QPushButton::clicked, list, [list, delta]() {
+      const int row = list->currentRow();
+      if (row < 0 || row + delta < 0 || row + delta >= list->count()) return;
+      list->insertItem(row + delta, list->takeItem(row));
+      list->setCurrentRow(row + delta);
+    });
+  }
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  if (dialog.exec() != QDialog::Accepted) return;
+  priority_.clear();
+  for (int i = 0; i < list->count(); ++i) priority_ << list->item(i)->text();
+  Settings().setValue(u"LyricsManager/priority"_s, priority_);
+  RefreshSources();
 }
 
 void LyricsManager::UpdateSummary() {
@@ -197,6 +293,7 @@ void LyricsManager::UpdateSelection() {
 
   const auto rows = table_->selectionModel()->selectedRows();
   if (rows.isEmpty()) {
+    import_->setEnabled(false);
     find_->setEnabled(false);
     edit_->setEnabled(false);
     details_->setText(tr("Select a track to inspect its indexed lyrics. Cleared fields are protected."));
@@ -205,14 +302,56 @@ void LyricsManager::UpdateSelection() {
   const auto index = filter_->mapToSource(rows.first());
   const auto &result = model_->Row(index.row());
   const auto &track = result.track;
+  import_->setEnabled(LyricsPersistence::Supported(result, Song::StorageType::Database) &&
+                      (result.plain == LyricsAvailability::State::Missing || result.synced == LyricsAvailability::State::Missing));
   find_->setEnabled(LyricsMatch::Eligible(result));
-  find_->setToolTip(find_->isEnabled() ? tr("Send this track’s metadata to LRCLIB to preview lyrics.")
+  find_->setToolTip(find_->isEnabled() ? tr("Send track metadata to the selected providers to preview lyrics.")
                                        : tr("Requires an available track, artist and title, with no protected or unknown fields."));
   edit_->setEnabled(!track.unavailable && track.cue_path.isEmpty() && track.url.isLocalFile());
   details_->setText(tr("%1 · Plain — %2 · Synchronized — %3")
       .arg(track.url.toDisplayString(QUrl::PreferLocalFile), index.siblingAtColumn(LyricsManagerModel::Plain).data().toString(),
            index.siblingAtColumn(LyricsManagerModel::Synced).data().toString()));
 
+}
+
+void LyricsManager::Import(bool paste, bool synced) {
+  if (preview_->isVisible()) {
+    preview_->raise();
+    preview_->activateWindow();
+    return;
+  }
+  const auto rows = table_->selectionModel()->selectedRows();
+  if (rows.size() != 1) return;
+  const QPersistentModelIndex index = rows.first();
+  const auto selected = model_->Row(filter_->mapToSource(index).row());
+  if ((synced ? selected.synced : selected.plain) != LyricsAvailability::State::Missing) {
+    QMessageBox::information(this, tr("Import lyrics"), tr("Only a missing lyrics field can be filled."));
+    return;
+  }
+  LocalLyrics imported;
+  if (paste) {
+    bool ok = false;
+    const auto text = QInputDialog::getMultiLineText(this, tr("Import lyrics"),
+        synced ? tr("Paste timestamped LRC text") : tr("Paste plain lyrics"), {}, &ok);
+    if (!ok) return;
+    imported = LocalLyrics::Validate(text, synced);
+  }
+  else {
+    const auto filename = QFileDialog::getOpenFileName(this, tr("Import lyrics"), {},
+        synced ? tr("LRC files (*.lrc *.LRC)") : tr("Text files (*.txt *.TXT)"));
+    if (filename.isEmpty()) return;
+    imported = LocalLyrics::Read(filename, synced);
+  }
+  if (!index.isValid() || !table_->selectionModel()->isSelected(index)) return;
+  if (!imported.error.isEmpty()) {
+    QMessageBox::warning(this, tr("Could not import lyrics"), imported.error);
+    return;
+  }
+  LyricsSearchResult fields;
+  fields.provider = paste ? tr("Pasted text") : synced ? tr("Local LRC") : tr("Local TXT");
+  if (synced) fields.synced_lyrics = imported.text;
+  else fields.lyrics = imported.text;
+  preview_->Open(selected, {}, fields);
 }
 
 void LyricsManager::EditSelected() {

@@ -44,11 +44,15 @@ constexpr char kUrlSearch[] = "https://api.lyrics.ovh/v1/";
 OVHLyricsProvider::OVHLyricsProvider(const SharedPtr<NetworkAccessManager> network, QObject *parent) : JsonLyricsProvider(u"Lyrics.ovh"_s, true, false, false, network, parent) {}
 
 void OVHLyricsProvider::StartSearch(const int id, const LyricsSearchRequest &request) {
+  StartSingleSearch(id, request, false);
+}
+
+QNetworkReply *OVHLyricsProvider::StartSingleSearch(const int id, const LyricsSearchRequest &request, bool preview) {
 
   const QUrl url(QLatin1String(kUrlSearch) + QString::fromLatin1(QUrl::toPercentEncoding(request.artist)) + '/'_L1 + QString::fromLatin1(QUrl::toPercentEncoding(request.title)));
-  QNetworkReply *reply = CreateGetRequest(url);
+  QNetworkReply *reply = preview ? CreatePreviewRequest(QNetworkRequest(url)) : CreateGetRequest(url);
   QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, id, request]() { HandleSearchReply(reply, id, request); });
-
+  return reply;
 }
 
 OVHLyricsProvider::JsonObjectResult OVHLyricsProvider::ParseJsonObject(QNetworkReply *reply) {

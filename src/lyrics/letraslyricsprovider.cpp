@@ -62,7 +62,7 @@ QUrl LetrasLyricsProvider::Url(const LyricsSearchRequest &request) {
 
 }
 
-void LetrasLyricsProvider::StartSearch(const int id, const LyricsSearchRequest &request) {
+QNetworkReply *LetrasLyricsProvider::StartSingleSearch(const int id, const LyricsSearchRequest &request, bool preview) {
 
   const QUrl url = Url(request);
   QNetworkRequest network_request(url);
@@ -75,16 +75,18 @@ void LetrasLyricsProvider::StartSearch(const int id, const LyricsSearchRequest &
   network_request.setRawHeader("Sec-Fetch-Mode", "navigate");
   network_request.setRawHeader("Sec-Fetch-Site", "none");
   network_request.setRawHeader("Sec-Fetch-User", "?1");
-  QNetworkReply *reply = network_->get(network_request);
-  QObject::connect(reply, &QNetworkReply::sslErrors, this, &HttpBaseRequest::HandleSSLErrors);
-  replies_ << reply;
-  QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, id, request]() { HandleLyricsReply(reply, id, request); });
+  QNetworkReply *reply = preview ? CreatePreviewRequest(network_request) : network_->get(network_request);
+  if (!preview) {
+    QObject::connect(reply, &QNetworkReply::sslErrors, this, &HttpBaseRequest::HandleSSLErrors);
+    replies_ << reply;
+  }
+  QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, id, request, preview]() { HandlePageReply(reply, id, request, preview); });
 
   qLog(Debug) << name_ << "Sending request for" << url;
-
+  return reply;
 }
 
-void LetrasLyricsProvider::HandleLyricsReply(QNetworkReply *reply, const int id, const LyricsSearchRequest &request) {
+void LetrasLyricsProvider::HandlePageReply(QNetworkReply *reply, int id, const LyricsSearchRequest &request, bool preview) {
 
   if (!replies_.contains(reply)) return;
   replies_.removeAll(reply);
@@ -135,8 +137,8 @@ void LetrasLyricsProvider::HandleLyricsReply(QNetworkReply *reply, const int id,
   }
 
   auto *watcher = new QFutureWatcher<QString>(this);
-  QObject::connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, id, request]() {
-    ParseLyricsFromHTMLFinished(watcher, id, request);
+  QObject::connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, id, request, preview, resolved_title]() {
+    ParseLyricsFromHTMLFinished(watcher, id, request, preview ? resolved_title : QString());
   });
   watcher->setFuture(QtConcurrent::run([content, start_re = start_tag_re_, end_re = end_tag_re_, lyrics_re = lyrics_start_re_, multiple = multiple_]() {
     return ParseLyricsFromHTML(content, start_re, end_re, lyrics_re, multiple);

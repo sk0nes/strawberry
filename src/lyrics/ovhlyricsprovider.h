@@ -33,6 +33,7 @@ class OVHLyricsProvider : public JsonLyricsProvider {
   Q_OBJECT
 
  public:
+  QNetworkReply *StartSingleSearch(int id, const LyricsSearchRequest &request, bool preview);
   explicit OVHLyricsProvider(const SharedPtr<NetworkAccessManager> network, QObject *parent = nullptr);
 
  protected Q_SLOTS:
