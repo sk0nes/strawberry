@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+  echo "$1" >&2
+  if command -v notify-send >/dev/null && [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    notify-send -i strawberry 'Strawberry Enhanced' "$1" || true
+  fi
+  exit 1
+}
+
+here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+player="$here/../../build-dev/strawberry"
+profile="$HOME/.local/share/strawberry-enhanced"
+[[ $HOME == /* ]] || fail 'An absolute home directory is required for profile isolation.'
+[[ -x $player ]] || fail "Build Strawberry first. Missing executable at $player"
+
+# Database::Database lowercases every occurrence of Strawberry in its path.
+[[ $HOME != *Strawberry* ]] || fail 'Strawberry would rewrite the database path under this HOME.'
+
+export XDG_CONFIG_HOME="$profile/config"
+export XDG_DATA_HOME="$profile/data"
+export XDG_CACHE_HOME="$profile/cache"
+export XDG_STATE_HOME="$profile/state"
+
+# KDSingleApplication uses one socket per user, independent of XDG paths.
+# Only let the native instance forwarding run for our own daily profile.
+if processes=$(pgrep -u "$UID" -x strawberry); then
+  for pid in $processes; do
+    for key in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
+      if ! grep -Fzxq -- "$key=${!key}" "/proc/$pid/environ" 2>/dev/null; then
+        fail 'Quit the other Strawberry instance completely before starting Strawberry Enhanced.'
+      fi
+    done
+  done
+elif [[ $? != 1 ]]; then
+  fail 'Cannot check running instances. Check that procps-ng is installed.'
+fi
+
+db="$XDG_DATA_HOME/strawberry/strawberry/strawberry.db"
+for path in "$profile" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" \
+            "$XDG_CONFIG_HOME/strawberry" "$XDG_DATA_HOME/strawberry" "${db%/*}" \
+            "$XDG_CACHE_HOME/strawberry" "$XDG_CACHE_HOME/strawberry/strawberry"; do
+  [[ ! -L $path ]] || fail "Refusing to share a profile through a symbolic link at $path"
+done
+for file in "$XDG_CONFIG_HOME/strawberry/strawberry.conf" "$db" "$db-wal" "$db-shm" "$db-journal"; do
+  if [[ -L $file || ( -e $file && ( ! -f $file || $(stat -c %h "$file") != 1 ) ) ]]; then
+    fail "Expected a private regular file at $file"
+  fi
+done
+mkdir -p -m 700 "$profile" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" ||
+  fail 'Cannot create the Strawberry Enhanced profile.'
+
+export STRAWBERRY_ROMAJI_PYTHON="${STRAWBERRY_ROMAJI_PYTHON:-$HOME/.venvs/strawberry-romaji/bin/python}"
+exec "$player" "$@"

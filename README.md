@@ -6,6 +6,8 @@
 Strawberry is a music player and music collection organizer.
 It’s written in C++ using the Qt framework and GStreamer, designed for audiophiles and music collectors.
 
+See [Strawberry Enhanced on KDE Plasma](tools/daily-driver/README.md) for the custom build, isolated daily profile and Japanese romanization setup.
+
 ![Screenshot of Strawberry Music Player](https://strawberrymusicplayer.org/pictures/screenshot-011-large.png)
 
 ---

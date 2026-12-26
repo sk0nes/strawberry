@@ -1,4 +1,15 @@
 /build
+/build-dev/
+/dev-profile/
+/test-profile/
+.venv/
+.venvs/
+__pycache__/
+*.pyc
+strawberry.db
+strawberry.db-*
+strawberry.conf
+/strawberry-backup.*/
 /bin
 /CMakeLists.txt.user
 /.qtcreator
