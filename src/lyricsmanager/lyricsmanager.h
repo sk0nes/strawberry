@@ -6,6 +6,8 @@
 
 class CollectionBackend;
 class LyricsScanner;
+class LyricsPreview;
+class NetworkAccessManager;
 class LyricsManagerModel;
 class LyricsManagerFilter;
 class QLabel;
@@ -18,7 +20,7 @@ class LyricsManager : public QDialog {
   Q_OBJECT
 
  public:
-  explicit LyricsManager(SharedPtr<CollectionBackend> backend, QWidget *parent = nullptr);
+  explicit LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<NetworkAccessManager> network, QWidget *parent = nullptr);
 
  Q_SIGNALS:
   void EditLyrics(const Song &song);
@@ -41,4 +43,6 @@ class LyricsManager : public QDialog {
   QProgressBar *progress_;
   QPushButton *edit_;
   QPushButton *cancel_;
+  QPushButton *find_;
+  LyricsPreview *preview_;
 };

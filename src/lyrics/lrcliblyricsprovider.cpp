@@ -36,6 +36,7 @@
 #include "core/logging.h"
 #include "core/networkaccessmanager.h"
 #include "utilities/lrcutils.h"
+#include "utilities/useragent.h"
 #include "jsonlyricsprovider.h"
 #include "lyricssearchrequest.h"
 #include "lyricssearchresult.h"
@@ -64,6 +65,36 @@ QUrlQuery LrcLibLyricsProvider::SearchQuery(const LyricsSearchRequest &request) 
   }
 
   return url_query;
+
+}
+
+QNetworkRequest LrcLibLyricsProvider::PreviewRequest(const LyricsSearchRequest &request, bool alternatives) {
+
+  QUrl url(alternatives ? u"https://lrclib.net/api/search"_s : QString::fromUtf8(kApiUrl));
+  QUrlQuery query = SearchQuery(request);
+  if (alternatives || request.album.isEmpty()) query.removeAllQueryItems(u"album_name"_s);
+  if (alternatives) query.removeAllQueryItems(u"duration"_s);
+  url.setQuery(query);
+  QNetworkRequest preview(url);
+  preview.setRawHeader("User-Agent", Utilities::UserAgent());
+  preview.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+  preview.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
+  preview.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+  preview.setTransferTimeout(15000);
+  return preview;
+
+}
+
+LyricsSearchResult LrcLibLyricsProvider::ReadFields(const QJsonObject &json_object) {
+
+  LyricsSearchResult result;
+  result.artist = json_object["artistName"_L1].toString();
+  result.album = json_object["albumName"_L1].toString();
+  result.title = json_object["trackName"_L1].toString();
+  result.lyrics = json_object["plainLyrics"_L1].toString();
+  result.synced_lyrics = json_object["syncedLyrics"_L1].toString();
+
+  return result;
 
 }
 
@@ -157,12 +188,7 @@ void LrcLibLyricsProvider::HandleSearchReply(QNetworkReply *reply, const int id,
   }
 
   // Either of the lyrics can be null, for example syncedLyrics is null when there are no synchronized lyrics for the track.
-  LyricsSearchResult result;
-  result.artist = json_object["artistName"_L1].toString();
-  result.album = json_object["albumName"_L1].toString();
-  result.title = json_object["trackName"_L1].toString();
-  result.lyrics = json_object["plainLyrics"_L1].toString();
-  result.synced_lyrics = json_object["syncedLyrics"_L1].toString();
+  LyricsSearchResult result = ReadFields(json_object);
 
   if (!result.synced_lyrics.isEmpty()) {
     const std::optional<Utilities::LRCLines> lrc_lines = Utilities::ParseLRC(result.synced_lyrics);

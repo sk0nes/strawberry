@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <QFuture>
 #include <QObject>
 #include <QSet>
 #include "includes/shared_ptr.h"
@@ -16,6 +17,7 @@ class LyricsScanner : public QObject {
 
   void Start();
   void Cancel();
+  QFuture<LyricsAvailability::Result> Recheck(int id);
   void RequestEdit(const CollectionLyricsTrack &track);
 
  Q_SIGNALS:

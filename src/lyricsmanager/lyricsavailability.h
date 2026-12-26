@@ -19,6 +19,7 @@ struct Result {
   Group SummaryGroup() const;
 };
 
+State ValidateSynced(const QString &text);
 State Classify(const QString &text, Song::StorageType storage, bool synced, bool cue = false);
 Result Classify(const CollectionLyricsPage::Entry &entry);
 

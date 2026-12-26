@@ -22,6 +22,7 @@
 
 #include "config.h"
 
+#include <QNetworkRequest>
 #include <QString>
 #include <QUrlQuery>
 
@@ -40,6 +41,11 @@ class LrcLibLyricsProvider : public JsonLyricsProvider {
 
   // Returns the query of the request for the lyrics of the track.
   static QUrlQuery SearchQuery(const LyricsSearchRequest &request);
+
+  // A preview preserves both original fields, including malformed LRC and
+  // instrumental records which playback normally filters or transforms.
+  static QNetworkRequest PreviewRequest(const LyricsSearchRequest &request, bool alternatives);
+  static LyricsSearchResult ReadFields(const QJsonObject &object);
 
  private:
   JsonObjectResult ParseJsonObject(QNetworkReply *reply);

@@ -766,6 +766,9 @@ set(SOURCES
   src/smartplaylists/smartplaylistwizardfinishpage.cpp
 
   src/lyricsmanager/lyricsavailability.cpp
+  src/lyricsmanager/lyricsmatch.cpp
+  src/lyricsmanager/lrcliblookup.cpp
+  src/lyricsmanager/lyricspreview.cpp
   src/lyricsmanager/lyricsscanner.cpp
   src/lyricsmanager/lyricsmanager.cpp
   src/lyricsmanager/lyricsmanagermodel.cpp
@@ -1094,6 +1097,8 @@ set(HEADERS
   src/smartplaylists/smartplaylistwizardfinishpage.h
 
   src/lyricsmanager/lyricsmanager.h
+  src/lyricsmanager/lrcliblookup.h
+  src/lyricsmanager/lyricspreview.h
   src/lyricsmanager/lyricsscanner.h
 
   src/covermanager/albumcovermanager.h

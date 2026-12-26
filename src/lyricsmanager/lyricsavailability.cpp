@@ -26,7 +26,11 @@ State Classify(const QString &text, Song::StorageType storage, bool synced, bool
   if (text.isEmpty()) return storage == Storage::None ? State::Missing : State::Inconsistent;
   if (text.trimmed().isEmpty()) return State::Whitespace;
   if (storage == Storage::None) return State::Inconsistent;
-  if (!synced) return State::Present;
+  return synced ? ValidateSynced(text) : State::Present;
+
+}
+
+State ValidateSynced(const QString &text) {
 
   const auto lines = Utilities::ParseLRC(text);
   if (!lines) return State::Invalid;

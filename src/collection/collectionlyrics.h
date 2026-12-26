@@ -8,6 +8,7 @@
 
 // Indexed metadata only. The two potentially large text fields live for one page.
 struct CollectionLyricsTrack {
+  bool operator==(const CollectionLyricsTrack &) const = default;
   int id = -1;
   QString artist, title, album;
   QUrl url;

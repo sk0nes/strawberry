@@ -14,10 +14,11 @@
 #include "core/iconloader.h"
 #include "lyricsmanagermodel.h"
 #include "lyricsscanner.h"
+#include "lyricspreview.h"
 
 using namespace Qt::Literals::StringLiterals;
 
-LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, QWidget *parent)
+LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, SharedPtr<NetworkAccessManager> network, QWidget *parent)
     : QDialog(parent),
       scanner_(new LyricsScanner(std::move(backend), this)),
       model_(new LyricsManagerModel(this)),
@@ -28,7 +29,9 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, QWidget *pare
       status_(new QLabel(tr("Scan the indexed collection to check lyrics availability."), this)),
       progress_(new QProgressBar(this)),
       edit_(new QPushButton(tr("Edit Lyrics…"), this)),
-      cancel_(new QPushButton(tr("Cancel"), this)) {
+      cancel_(new QPushButton(tr("Cancel"), this)),
+      find_(new QPushButton(tr("Find Lyrics…"), this)),
+      preview_(new LyricsPreview(std::move(network), scanner_, this)) {
 
   setWindowTitle(tr("Lyrics Manager"));
   setWindowIcon(IconLoader::Load(u"view-media-lyrics"_s));
@@ -93,6 +96,7 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, QWidget *pare
   details_->setTextInteractionFlags(Qt::TextSelectableByMouse);
   layout->addWidget(details_);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+  buttons->addButton(find_, QDialogButtonBox::ActionRole);
   buttons->addButton(edit_, QDialogButtonBox::ActionRole);
   layout->addWidget(buttons);
   for (auto *button : findChildren<QPushButton*>()) button->setAutoDefault(false);
@@ -145,6 +149,16 @@ LyricsManager::LyricsManager(SharedPtr<CollectionBackend> backend, QWidget *pare
     UpdateSummary();
   });
   connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged, this, &LyricsManager::UpdateSelection);
+  connect(table_->selectionModel(), &QItemSelectionModel::selectionChanged, preview_, &QDialog::close);
+  connect(model_, &QAbstractItemModel::modelReset, preview_, &QDialog::close);
+  connect(model_, &QAbstractItemModel::dataChanged, this, [this](const QModelIndex &first, const QModelIndex &last) {
+    const int row = filter_->mapToSource(table_->currentIndex()).row();
+    if (row >= first.row() && row <= last.row()) preview_->close();
+  });
+  connect(find_, &QPushButton::clicked, this, [this]() {
+    const auto rows = table_->selectionModel()->selectedRows();
+    if (rows.size() == 1) preview_->Open(model_->Row(filter_->mapToSource(rows.first()).row()));
+  });
   connect(edit_, &QPushButton::clicked, this, &LyricsManager::EditSelected);
   connect(table_, &QTableView::doubleClicked, this, &LyricsManager::EditSelected);
   connect(scanner_, &LyricsScanner::EditReady, this, [this](const Song &song) {
@@ -173,12 +187,17 @@ void LyricsManager::UpdateSelection() {
 
   const auto rows = table_->selectionModel()->selectedRows();
   if (rows.isEmpty()) {
+    find_->setEnabled(false);
     edit_->setEnabled(false);
     details_->setText(tr("Select a track to inspect its indexed lyrics. Cleared fields are protected."));
     return;
   }
   const auto index = filter_->mapToSource(rows.first());
-  const auto &track = model_->Row(index.row()).track;
+  const auto &result = model_->Row(index.row());
+  const auto &track = result.track;
+  find_->setEnabled(LyricsMatch::Eligible(result));
+  find_->setToolTip(find_->isEnabled() ? tr("Send this track’s metadata to LRCLIB for a read-only preview.")
+                                       : tr("Requires an available track, artist and title, with no protected or unknown fields."));
   edit_->setEnabled(!track.unavailable && track.cue_path.isEmpty() && track.url.isLocalFile());
   details_->setText(tr("%1 · Plain — %2 · Synchronized — %3")
       .arg(track.url.toDisplayString(QUrl::PreferLocalFile), index.siblingAtColumn(LyricsManagerModel::Plain).data().toString(),

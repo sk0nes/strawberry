@@ -170,7 +170,7 @@ TEST_F(LyricsManagerTest, DialogFilteringEditingAndClose) {
   Exec(u"UPDATE songs SET unavailable=1 WHERE ROWID=8"_s);
   Exec(u"UPDATE songs SET lyrics_storage_type=1 WHERE ROWID=5"_s);
   Exec(u"UPDATE songs SET synced_lyrics='invalid' WHERE ROWID=7"_s);
-  LyricsManager manager(backend);
+  LyricsManager manager(backend, nullptr);
   manager.show();
   EXPECT_FALSE(manager.isModal());
   auto *worker = manager.findChild<LyricsScanner*>();
@@ -288,7 +288,7 @@ TEST(LyricsManagerThreadTest, FileBackedCollectionWithTimedLyrics) {
     ASSERT_TRUE(query.exec());
   }
 
-  LyricsManager manager(backend);
+  LyricsManager manager(backend, nullptr);
   manager.show();
   auto *scanner = manager.findChild<LyricsScanner*>();
   auto *table = manager.findChild<QTableView*>();

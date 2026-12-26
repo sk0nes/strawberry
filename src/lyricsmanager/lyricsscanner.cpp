@@ -134,6 +134,15 @@ void LyricsScanner::Next() {
 
 }
 
+QFuture<LyricsAvailability::Result> LyricsScanner::Recheck(int id) {
+  return ReadAsync(backend_.get(), [id](CollectionBackend *backend) {
+    return backend->ReadLyricsPage(0, 0, {id});
+  }).then(QtFuture::Launch::Async, [](const CollectionLyricsPage &page) {
+    if (!page.error.isEmpty() || page.entries.size() != 1) return LyricsAvailability::Result{};
+    return LyricsAvailability::Classify(page.entries.first());
+  });
+}
+
 void LyricsScanner::RequestEdit(const CollectionLyricsTrack &track) {
 
   if (!generation_) return;
